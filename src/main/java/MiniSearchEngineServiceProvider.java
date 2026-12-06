@@ -7,23 +7,31 @@ import java.util.Locale;
 import java.util.Optional;
 
 import seek7.service.SearchEngineService;
+import seek7.service.DocumentRelationshipGraph;
 
 /**
  * Adapts the legacy default-package engine to the named-package desktop app.
- * The algorithms remain in MiniSearchEngine; this class only maps its API.
+ * Existing search algorithms remain in MiniSearchEngine; this adapter also builds the
+ * scored graph used by the JavaFX relationship views.
  */
 public final class MiniSearchEngineServiceProvider implements SearchEngineService {
     private static final int MAX_AUTOCOMPLETE_SUGGESTIONS = 8;
     private static final int SNIPPET_WIDTH = 90;
 
     private MiniSearchEngine.Engine engine = new MiniSearchEngine.Engine();
+    private DocumentRelationshipGraph relationshipGraph = new DocumentRelationshipGraph(List.of());
+    private List<IndexedDocument> indexedDocuments = List.of();
 
     @Override
     public void load(Path folder) throws IOException {
         engine = new MiniSearchEngine.Engine();
         if (Files.isDirectory(folder)) {
-            engine.loadFolder(folder);
+            engine.loadFolder(folder, false);
         }
+        indexedDocuments = engine.docs.stream()
+                .map(document -> new IndexedDocument(document.id, document.name, document.text))
+                .toList();
+        relationshipGraph = new DocumentRelationshipGraph(indexedDocuments);
     }
 
     @Override
@@ -81,6 +89,21 @@ public final class MiniSearchEngineServiceProvider implements SearchEngineServic
 
         MiniSearchEngine.Document document = engine.docs.get(documentId);
         return Optional.of(new IndexedDocument(document.id, document.name, document.text));
+    }
+
+    @Override
+    public List<IndexedDocument> indexedDocuments() {
+        return indexedDocuments;
+    }
+
+    @Override
+    public List<RelatedDocument> relatedDocuments(int documentId, int limit) {
+        return relationshipGraph.relatedDocuments(documentId, limit);
+    }
+
+    @Override
+    public List<TraversalDocument> breadthFirstTraversal(int startDocumentId) {
+        return relationshipGraph.breadthFirstTraversal(startDocumentId);
     }
 
     private static int currentTokenStart(String query) {

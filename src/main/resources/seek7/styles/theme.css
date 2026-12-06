@@ -1,4 +1,4 @@
-/* SEEK7 v1.3.0 results and document reading experience */
+/* SEEK7 v1.4.0 dark professional interface */
 .app-shell {
     -fx-font-family: "Inter";
     -fx-background-color: #0B1020;
@@ -840,4 +840,88 @@
     -fx-padding: 28 12 28 12;
     -fx-font-size: 12px;
     -fx-text-fill: #93C5FD;
+}
+
+.secondary-button {
+    -fx-background-color: #1A2C47;
+    -fx-background-radius: 8;
+    -fx-border-color: #2C4770;
+    -fx-border-radius: 8;
+    -fx-padding: 9 12 9 12;
+    -fx-text-fill: #BFDBFE;
+    -fx-font-size: 10px;
+    -fx-font-weight: 600;
+    -fx-cursor: hand;
+}
+
+.secondary-button:hover {
+    -fx-background-color: #20385A;
+    -fx-border-color: #3B82F6;
+}
+
+.secondary-button:disabled {
+    -fx-opacity: 0.55;
+}
+
+.history-entry-list, .traversal-list {
+    -fx-padding: 2 0 0 0;
+}
+
+.history-entry-card, .related-document-button {
+    -fx-background-color: #151E30;
+    -fx-background-radius: 10;
+    -fx-border-color: #263349;
+    -fx-border-radius: 10;
+    -fx-padding: 14 16 14 16;
+    -fx-alignment: CENTER_LEFT;
+    -fx-cursor: hand;
+}
+
+.history-entry-card:hover, .related-document-button:hover {
+    -fx-background-color: #19263A;
+    -fx-border-color: #3B82F6;
+}
+
+.history-entry-card:focused, .related-document-button:focused {
+    -fx-border-color: #60A5FA;
+}
+
+.history-query, .related-document-title {
+    -fx-font-size: 12px;
+    -fx-font-weight: 600;
+    -fx-text-fill: #E5ECF6;
+}
+
+.history-details, .related-document-detail {
+    -fx-font-size: 10px;
+    -fx-text-fill: #7F90A9;
+}
+
+.history-mode, .traversal-start-marker, .traversal-level-marker {
+    -fx-padding: 5 8 5 8;
+    -fx-background-color: #1A2C47;
+    -fx-background-radius: 99;
+    -fx-text-fill: #93C5FD;
+    -fx-font-family: "JetBrains Mono";
+    -fx-font-size: 8px;
+    -fx-font-weight: 600;
+}
+
+.traversal-start-marker {
+    -fx-background-color: #15352F;
+    -fx-text-fill: #6EE7B7;
+}
+
+.related-document-score {
+    -fx-font-family: "JetBrains Mono";
+    -fx-font-size: 9px;
+    -fx-text-fill: #7FA9E8;
+}
+
+.history-notice {
+    -fx-padding: 10 12 10 12;
+    -fx-background-color: #351F2B;
+    -fx-background-radius: 8;
+    -fx-text-fill: #FCA5A5;
+    -fx-font-size: 10px;
 }

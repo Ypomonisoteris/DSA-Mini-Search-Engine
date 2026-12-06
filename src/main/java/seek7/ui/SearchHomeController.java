@@ -10,6 +10,10 @@ import java.util.concurrent.Executors;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.io.IOException;
+import java.nio.file.Path;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 
 import javafx.application.Platform;
 import javafx.concurrent.Task;
@@ -28,6 +32,7 @@ import javafx.scene.control.ToggleGroup;
 import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyEvent;
 import javafx.scene.layout.HBox;
+import javafx.scene.Node;
 import javafx.scene.layout.Pane;
 import javafx.scene.layout.Region;
 import javafx.scene.layout.StackPane;
@@ -35,12 +40,18 @@ import javafx.scene.layout.VBox;
 import javafx.scene.text.Text;
 import javafx.scene.text.TextFlow;
 import seek7.service.SearchEngineService;
+import seek7.service.SearchHistoryEntry;
+import seek7.service.SearchHistoryStore;
 import seek7.service.SearchRequest;
 import seek7.ui.components.IconFactory;
 
 /** Controls search, results, and document reading views. */
 public final class SearchHomeController {
     private static final int MAX_VISIBLE_SUGGESTIONS = 8;
+    private static final int MAX_RELATED_DOCUMENTS = 5;
+    private static final DateTimeFormatter HISTORY_TIME_FORMAT = DateTimeFormatter
+            .ofPattern("MMM d, yyyy · h:mm a")
+            .withZone(ZoneId.systemDefault());
 
     @FXML private Button searchNavigation;
     @FXML private Button documentsNavigation;
@@ -75,19 +86,34 @@ public final class SearchHomeController {
 
     private List<Button> navigationItems;
     private final List<Button> suggestionButtons = new ArrayList<>();
+    private final SearchHistoryStore historyStore = new SearchHistoryStore(Path.of(
+            System.getProperty("user.home", "."), ".seek7", "search-history.tsv"));
     private SearchEngineService searchEngineService;
+    private List<SearchHistoryEntry> historyEntries = List.of();
+    private String historyStatusMessage = "";
     private SearchEngineService.AutocompleteResult autocompleteResult;
     private SearchEngineService.SearchResponse lastSearchResponse;
     private String lastSubmittedQuery;
     private SearchEngineService.Mode lastSubmittedMode;
     private VBox resultsPage;
     private VBox documentPage;
+    private VBox documentsPage;
+    private VBox historyPage;
+    private VBox traversalPage;
+    private Node documentReturnPage;
+    private Button documentReturnNavigation;
+    private String documentReturnSection = "Results";
+    private double documentReturnScrollPosition;
+    private Node traversalReturnPage;
+    private Button traversalReturnNavigation;
+    private Button selectedNavigation;
     private double resultsScrollPosition;
     private int selectedSuggestionIndex = -1;
     private boolean autocompleteDismissed;
     private boolean suppressAutocompleteRefresh;
     private boolean searchInProgress;
     private Task<Optional<SearchEngineService.IndexedDocument>> activeDocumentTask;
+    private Task<List<SearchEngineService.TraversalDocument>> activeTraversalTask;
 
     @FXML
     private void initialize() {
@@ -99,6 +125,13 @@ public final class SearchHomeController {
         folderIcon.getChildren().setAll(IconFactory.create("folder", 16));
         searchButton.setGraphic(IconFactory.create("search", 16));
         navigationItems = List.of(searchNavigation, documentsNavigation, historyNavigation, settingsNavigation);
+        selectedNavigation = searchNavigation;
+        try {
+            historyEntries = historyStore.load();
+        } catch (IOException exception) {
+            historyStatusMessage = "Search history could not be loaded from local storage.";
+        }
+        updateRecentSearchCard();
 
         ToggleGroup modeGroup = new ToggleGroup();
         anyTermToggle.setToggleGroup(modeGroup);
@@ -127,6 +160,11 @@ public final class SearchHomeController {
     public void setSearchEngineService(SearchEngineService service) {
         searchEngineService = service;
         documentCount.setText(Integer.toString(service.documentCount()));
+        hideFeedback();
+    }
+
+    public void setIndexingStatus(String message, boolean failed) {
+        showFeedback(message, failed ? "feedback-error" : "feedback-working");
     }
 
     public String getLastSubmittedQuery() {
@@ -145,6 +183,9 @@ public final class SearchHomeController {
         if (activeDocumentTask != null) {
             activeDocumentTask.cancel(true);
         }
+        if (activeTraversalTask != null) {
+            activeTraversalTask.cancel(true);
+        }
         searchExecutor.shutdownNow();
     }
 
@@ -158,20 +199,171 @@ public final class SearchHomeController {
 
     @FXML
     private void showDocuments() {
-        showPlaceholder(documentsNavigation, "Documents", "Your library", "Your documents are ready to explore.",
-                "Document browsing will be added in a future SEEK7 update.");
+        setActiveNavigation(documentsNavigation, "Documents");
+        documentsPage = createDocumentsPage();
+        pageHost.getChildren().setAll(documentsPage);
+        contentScroll.setVvalue(0.0);
     }
 
     @FXML
     private void showHistory() {
-        showPlaceholder(historyNavigation, "Search History", "Search history", "Your searches stay local.",
-                "A dedicated search history view will be added in a future SEEK7 update.");
+        setActiveNavigation(historyNavigation, "Search History");
+        historyPage = createHistoryPage();
+        pageHost.getChildren().setAll(historyPage);
+        contentScroll.setVvalue(0.0);
     }
 
     @FXML
     private void showSettings() {
         showPlaceholder(settingsNavigation, "Settings", "Preferences", "Make this workspace yours.",
                 "Workspace preferences will be available in a future SEEK7 update.");
+    }
+
+    private VBox createHistoryPage() {
+        VBox page = new VBox(22);
+        page.getStyleClass().add("results-page");
+        page.setMaxWidth(1040);
+
+        Button backToSearch = new Button("Back to search");
+        backToSearch.getStyleClass().add("back-button");
+        backToSearch.setOnAction(event -> showSearch());
+        Button clear = new Button("Clear history");
+        clear.getStyleClass().add("secondary-button");
+        clear.setDisable(historyEntries.isEmpty());
+        clear.setOnAction(event -> clearSearchHistory(clear));
+        HBox topRow = new HBox(12, backToSearch, flexibleSpace(), clear);
+        topRow.setAlignment(Pos.CENTER_LEFT);
+
+        Label eyebrow = new Label("SEARCH HISTORY");
+        eyebrow.getStyleClass().add("eyebrow");
+        Label title = new Label("Your recent searches");
+        title.getStyleClass().add("page-heading");
+        Label description = new Label("Saved on this device with the search mode and time.");
+        description.getStyleClass().add("page-description");
+        VBox header = new VBox(8, eyebrow, title, description);
+        header.getStyleClass().add("results-page-heading");
+
+        VBox list = new VBox(10);
+        list.getStyleClass().add("history-entry-list");
+        if (!historyStatusMessage.isBlank()) {
+            Label notice = new Label(historyStatusMessage);
+            notice.getStyleClass().add("history-notice");
+            notice.setWrapText(true);
+            list.getChildren().add(notice);
+        }
+        if (historyEntries.isEmpty()) {
+            Label emptyTitle = new Label("No saved searches");
+            emptyTitle.getStyleClass().add("empty-title");
+            Label emptyCopy = new Label("Searches will appear here after you search your local documents.");
+            emptyCopy.getStyleClass().add("empty-copy");
+            emptyCopy.setWrapText(true);
+            VBox empty = new VBox(10, emptyTitle, emptyCopy);
+            empty.getStyleClass().add("results-empty-state");
+            list.getChildren().add(empty);
+        } else {
+            for (SearchHistoryEntry entry : historyEntries) {
+                list.getChildren().add(createHistoryEntryButton(entry));
+            }
+        }
+        page.getChildren().addAll(topRow, header, list);
+        return page;
+    }
+
+    private Button createHistoryEntryButton(SearchHistoryEntry entry) {
+        Label query = new Label(entry.query());
+        query.getStyleClass().add("history-query");
+        query.setWrapText(true);
+        Label details = new Label(HISTORY_TIME_FORMAT.format(entry.searchedAt()));
+        details.getStyleClass().add("history-details");
+        Label mode = new Label(entry.mode() == SearchEngineService.Mode.ALL_TERMS ? "ALL TERMS" : "ANY TERM");
+        mode.getStyleClass().add("history-mode");
+        VBox text = new VBox(6, query, details);
+        HBox content = new HBox(14, text, flexibleSpace(), mode);
+        content.setAlignment(Pos.CENTER_LEFT);
+        content.setMaxWidth(Double.MAX_VALUE);
+
+        Button item = new Button();
+        item.setGraphic(content);
+        item.setAccessibleText("Search again for " + entry.query());
+        item.setMaxWidth(Double.MAX_VALUE);
+        item.getStyleClass().add("history-entry-card");
+        item.setOnAction(event -> runHistorySearch(entry));
+        return item;
+    }
+
+    private void runHistorySearch(SearchHistoryEntry entry) {
+        showSearch();
+        setSearchInput(entry.query());
+        setSelectedMode(entry.mode());
+        submitSearch();
+    }
+
+    private void clearSearchHistory(Button clearButton) {
+        clearButton.setDisable(true);
+        Task<List<SearchHistoryEntry>> task = new Task<>() {
+            @Override
+            protected List<SearchHistoryEntry> call() throws IOException {
+                return historyStore.clear();
+            }
+        };
+        task.setOnSucceeded(event -> {
+            historyEntries = task.getValue();
+            historyStatusMessage = "";
+            updateRecentSearchCard();
+            showHistory();
+        });
+        task.setOnFailed(event -> {
+            historyStatusMessage = "Search history could not be cleared from local storage.";
+            showHistory();
+        });
+        searchExecutor.execute(task);
+    }
+
+    private VBox createDocumentsPage() {
+        VBox page = new VBox(22);
+        page.getStyleClass().add("results-page");
+        page.setMaxWidth(1040);
+
+        Button backToSearch = new Button("Back to search");
+        backToSearch.getStyleClass().add("back-button");
+        backToSearch.setOnAction(event -> showSearch());
+        HBox topRow = new HBox(backToSearch);
+
+        Label eyebrow = new Label("LOCAL LIBRARY");
+        eyebrow.getStyleClass().add("eyebrow");
+        Label title = new Label("Indexed documents");
+        title.getStyleClass().add("page-heading");
+        Label description = new Label("Open any document to read it and explore content-based connections.");
+        description.getStyleClass().add("page-description");
+        VBox header = new VBox(8, eyebrow, title, description);
+
+        VBox list = new VBox(10);
+        list.getStyleClass().add("result-card-list");
+        if (searchEngineService == null || searchEngineService.indexedDocuments().isEmpty()) {
+            Label empty = new Label("No indexed text documents are available.");
+            empty.getStyleClass().add("empty-copy");
+            list.getChildren().add(empty);
+        } else {
+            for (SearchEngineService.IndexedDocument document : searchEngineService.indexedDocuments()) {
+                Label fileName = new Label(document.fileName());
+                fileName.getStyleClass().add("related-document-title");
+                Label id = new Label("Document ID " + document.documentId());
+                id.getStyleClass().add("related-document-detail");
+                HBox graphic = new HBox(12, fileName, flexibleSpace(), id);
+                graphic.setAlignment(Pos.CENTER_LEFT);
+                graphic.setMaxWidth(Double.MAX_VALUE);
+                Button item = new Button();
+                item.setGraphic(graphic);
+                item.setAccessibleText("Open " + document.fileName());
+                item.setMaxWidth(Double.MAX_VALUE);
+                item.getStyleClass().add("related-document-button");
+                item.setOnAction(event -> openDocument(document.documentId(), document.fileName(),
+                        documentsPage, documentsNavigation, "Documents", 0.0));
+                list.getChildren().add(item);
+            }
+        }
+        page.getChildren().addAll(topRow, header, list);
+        return page;
     }
 
     @FXML
@@ -205,21 +397,36 @@ public final class SearchHomeController {
         showFeedback("Searching local documents...", "feedback-working");
 
         SearchEngineService service = searchEngineService;
-        Task<SearchEngineService.SearchResponse> task = new Task<>() {
+        Task<SearchExecution> task = new Task<>() {
             @Override
-            protected SearchEngineService.SearchResponse call() {
-                return service.search(parsed.query(), parsed.mode(), Integer.MAX_VALUE);
+            protected SearchExecution call() {
+                SearchEngineService.SearchResponse response = service.search(
+                        parsed.query(), parsed.mode(), Integer.MAX_VALUE);
+                String historyError = "";
+                try {
+                    historyEntries = historyStore.record(parsed.query(), parsed.mode());
+                } catch (IOException exception) {
+                    historyEntries = historyStore.entries();
+                    historyError = "The search completed, but its history could not be saved.";
+                }
+                return new SearchExecution(response, historyError);
             }
         };
         task.setOnSucceeded(event -> {
             searchInProgress = false;
             setBusy(false);
-            lastSearchResponse = task.getValue();
+            SearchExecution execution = task.getValue();
+            lastSearchResponse = execution.response();
             lastSubmittedQuery = parsed.query();
             lastSubmittedMode = parsed.mode();
+            if (!execution.historyError().isEmpty()) {
+                historyStatusMessage = execution.historyError();
+            } else {
+                historyStatusMessage = "";
+            }
             hideFeedback();
             showResultsPage(parsed.query(), parsed.mode(), lastSearchResponse);
-            updateRecentSearch(parsed.query(), parsed.mode());
+            updateRecentSearchCard();
         });
         task.setOnFailed(event -> {
             searchInProgress = false;
@@ -530,13 +737,29 @@ public final class SearchHomeController {
     }
 
     private void openDocument(SearchEngineService.SearchHit hit) {
+        openDocument(hit.documentId(), hit.fileName(), resultsPage, searchNavigation,
+                "Results", contentScroll.getVvalue());
+    }
+
+    private void openDocument(int documentId, String fileName, Node returnPage,
+                              Button returnNavigation, String returnSection, double returnScrollPosition) {
         if (searchEngineService == null || activeDocumentTask != null) {
             return;
         }
 
-        resultsScrollPosition = contentScroll.getVvalue();
-        setActiveNavigation(searchNavigation, "Document");
-        documentPage = createDocumentLoadingPage(hit);
+        if (activeTraversalTask != null) {
+            activeTraversalTask.cancel(true);
+            activeTraversalTask = null;
+        }
+        if (returnPage == resultsPage) {
+            resultsScrollPosition = returnScrollPosition;
+        }
+        documentReturnPage = returnPage;
+        documentReturnNavigation = returnNavigation;
+        documentReturnSection = returnSection;
+        documentReturnScrollPosition = returnScrollPosition;
+        pageName.setText("Document");
+        documentPage = createDocumentLoadingPage(fileName, documentId);
         pageHost.getChildren().setAll(documentPage);
         contentScroll.setVvalue(0.0);
 
@@ -544,7 +767,7 @@ public final class SearchHomeController {
         Task<Optional<SearchEngineService.IndexedDocument>> task = new Task<>() {
             @Override
             protected Optional<SearchEngineService.IndexedDocument> call() {
-                return service.documentById(hit.documentId());
+                return service.documentById(documentId);
             }
         };
         activeDocumentTask = task;
@@ -555,7 +778,7 @@ public final class SearchHomeController {
             activeDocumentTask = null;
             Optional<SearchEngineService.IndexedDocument> document = task.getValue();
             documentPage = document.map(value -> createDocumentPage(value))
-                    .orElseGet(() -> createDocumentUnavailablePage(hit,
+                    .orElseGet(() -> createDocumentUnavailablePage(fileName, documentId,
                             "This document ID is not available in the current index."));
             pageHost.getChildren().setAll(documentPage);
             contentScroll.setVvalue(0.0);
@@ -565,16 +788,16 @@ public final class SearchHomeController {
                 return;
             }
             activeDocumentTask = null;
-            documentPage = createDocumentUnavailablePage(hit,
-                    "The document could not be loaded. Return to results and try another document.");
+            documentPage = createDocumentUnavailablePage(fileName, documentId,
+                    "The document could not be loaded. Return to the previous page and try again.");
             pageHost.getChildren().setAll(documentPage);
             contentScroll.setVvalue(0.0);
         });
         searchExecutor.execute(task);
     }
 
-    private VBox createDocumentLoadingPage(SearchEngineService.SearchHit hit) {
-        VBox page = createDocumentPageShell(hit.fileName(), hit.documentId());
+    private VBox createDocumentLoadingPage(String fileName, int documentId) {
+        VBox page = createDocumentPageShell(fileName, documentId);
         Label loading = new Label("Loading document...");
         loading.getStyleClass().add("viewer-loading");
         VBox content = new VBox(14, loading);
@@ -595,11 +818,187 @@ public final class SearchHomeController {
         VBox readingCard = new VBox(content);
         readingCard.getStyleClass().add("document-reading-card");
         page.getChildren().add(readingCard);
+        page.getChildren().add(createRelatedDocumentsSection(document, page));
         return page;
     }
 
-    private VBox createDocumentUnavailablePage(SearchEngineService.SearchHit hit, String message) {
-        VBox page = createDocumentPageShell(hit.fileName(), hit.documentId());
+    private VBox createRelatedDocumentsSection(SearchEngineService.IndexedDocument document, VBox sourcePage) {
+        VBox section = new VBox(12);
+        section.getStyleClass().add("overview-card");
+
+        Label heading = new Label("Related documents");
+        heading.getStyleClass().add("card-title");
+        Label description = new Label("Ranked by shared keywords and TF-IDF cosine similarity.");
+        description.getStyleClass().add("card-description");
+        Button explore = new Button("Explore relationships with BFS");
+        explore.getStyleClass().add("secondary-button");
+        explore.setOnAction(event -> exploreDocumentRelationships(document, sourcePage));
+        HBox headingRow = new HBox(12, new VBox(4, heading, description), flexibleSpace(), explore);
+        headingRow.setAlignment(Pos.CENTER_LEFT);
+        section.getChildren().add(headingRow);
+
+        List<SearchEngineService.RelatedDocument> related = searchEngineService.relatedDocuments(
+                document.documentId(), MAX_RELATED_DOCUMENTS);
+        if (related.isEmpty()) {
+            Label empty = new Label("No documents meet the content similarity threshold.");
+            empty.getStyleClass().add("empty-copy");
+            section.getChildren().add(empty);
+            return section;
+        }
+        VBox list = new VBox(8);
+        for (SearchEngineService.RelatedDocument recommendation : related) {
+            list.getChildren().add(createRelatedDocumentButton(recommendation, sourcePage));
+        }
+        section.getChildren().add(list);
+        return section;
+    }
+
+    private Button createRelatedDocumentButton(SearchEngineService.RelatedDocument recommendation,
+                                               Node returnPage) {
+        SearchEngineService.IndexedDocument document = recommendation.document();
+        Label title = new Label(document.fileName());
+        title.getStyleClass().add("related-document-title");
+        Label detail = new Label("Shared: " + String.join(", ", recommendation.sharedKeywords()));
+        detail.getStyleClass().add("related-document-detail");
+        Label score = new Label(String.format(Locale.ROOT, "Similarity %.3f", recommendation.similarity()));
+        score.getStyleClass().add("related-document-score");
+        HBox graphic = new HBox(12, new VBox(5, title, detail), flexibleSpace(), score);
+        graphic.setAlignment(Pos.CENTER_LEFT);
+        graphic.setMaxWidth(Double.MAX_VALUE);
+
+        Button button = new Button();
+        button.setGraphic(graphic);
+        button.setAccessibleText("Open related document " + document.fileName());
+        button.setMaxWidth(Double.MAX_VALUE);
+        button.getStyleClass().add("related-document-button");
+        button.setOnAction(event -> openDocument(document.documentId(), document.fileName(), returnPage,
+                selectedNavigation, "Document", contentScroll.getVvalue()));
+        return button;
+    }
+
+    private void exploreDocumentRelationships(SearchEngineService.IndexedDocument start, Node sourcePage) {
+        if (activeTraversalTask != null) {
+            activeTraversalTask.cancel(true);
+        }
+        traversalReturnPage = sourcePage;
+        traversalReturnNavigation = selectedNavigation;
+        pageName.setText("BFS traversal");
+        traversalPage = createTraversalLoadingPage(start);
+        pageHost.getChildren().setAll(traversalPage);
+        contentScroll.setVvalue(0.0);
+
+        SearchEngineService service = searchEngineService;
+        Task<List<SearchEngineService.TraversalDocument>> task = new Task<>() {
+            @Override
+            protected List<SearchEngineService.TraversalDocument> call() {
+                return service.breadthFirstTraversal(start.documentId());
+            }
+        };
+        activeTraversalTask = task;
+        task.setOnSucceeded(event -> {
+            if (activeTraversalTask != task) {
+                return;
+            }
+            activeTraversalTask = null;
+            traversalPage = createTraversalPage(start, task.getValue());
+            pageHost.getChildren().setAll(traversalPage);
+            contentScroll.setVvalue(0.0);
+        });
+        task.setOnFailed(event -> {
+            if (activeTraversalTask != task) {
+                return;
+            }
+            activeTraversalTask = null;
+            traversalPage = createTraversalErrorPage(start);
+            pageHost.getChildren().setAll(traversalPage);
+            contentScroll.setVvalue(0.0);
+        });
+        searchExecutor.execute(task);
+    }
+
+    private VBox createTraversalLoadingPage(SearchEngineService.IndexedDocument start) {
+        VBox page = createTraversalPageShell(start);
+        Label loading = new Label("Exploring connected documents with breadth-first search...");
+        loading.getStyleClass().add("viewer-loading");
+        page.getChildren().add(loading);
+        return page;
+    }
+
+    private VBox createTraversalPage(SearchEngineService.IndexedDocument start,
+                                    List<SearchEngineService.TraversalDocument> traversal) {
+        VBox page = createTraversalPageShell(start);
+        Label summary = new Label((traversal.size() - 1) + " connected document"
+                + (traversal.size() == 2 ? "" : "s") + " discovered in BFS order.");
+        summary.getStyleClass().add("page-description");
+        page.getChildren().add(summary);
+        VBox list = new VBox(10);
+        list.getStyleClass().add("traversal-list");
+        for (SearchEngineService.TraversalDocument item : traversal) {
+            list.getChildren().add(createTraversalDocumentButton(item));
+        }
+        if (traversal.size() == 1) {
+            Label empty = new Label("This document has no qualifying graph connections.");
+            empty.getStyleClass().add("empty-copy");
+            list.getChildren().add(empty);
+        }
+        page.getChildren().add(list);
+        return page;
+    }
+
+    private VBox createTraversalPageShell(SearchEngineService.IndexedDocument start) {
+        VBox page = new VBox(18);
+        page.getStyleClass().add("results-page");
+        page.setMaxWidth(1040);
+        Button back = new Button("Back to document");
+        back.getStyleClass().add("back-button");
+        back.setOnAction(event -> returnToPage(traversalReturnPage, traversalReturnNavigation,
+                "Document", 0.0));
+        Label eyebrow = new Label("DOCUMENT RELATIONSHIP GRAPH");
+        eyebrow.getStyleClass().add("eyebrow");
+        Label title = new Label("Breadth-first exploration");
+        title.getStyleClass().add("page-heading");
+        title.setWrapText(true);
+        Label startCopy = new Label("Starting document: " + start.fileName()
+                + " (ID " + start.documentId() + "). The queue visits each connected node once.");
+        startCopy.getStyleClass().add("page-description");
+        startCopy.setWrapText(true);
+        page.getChildren().addAll(back, eyebrow, title, startCopy);
+        return page;
+    }
+
+    private Button createTraversalDocumentButton(SearchEngineService.TraversalDocument item) {
+        SearchEngineService.IndexedDocument document = item.document();
+        Label marker = new Label(item.startingDocument() ? "START" : "LEVEL " + item.distance());
+        marker.getStyleClass().add(item.startingDocument() ? "traversal-start-marker" : "traversal-level-marker");
+        Label title = new Label(document.fileName());
+        title.getStyleClass().add("related-document-title");
+        Label id = new Label("Document ID " + document.documentId());
+        id.getStyleClass().add("related-document-detail");
+        HBox graphic = new HBox(14, marker, new VBox(5, title, id), flexibleSpace());
+        graphic.setAlignment(Pos.CENTER_LEFT);
+        graphic.setMaxWidth(Double.MAX_VALUE);
+        Button button = new Button();
+        button.setGraphic(graphic);
+        button.setAccessibleText((item.startingDocument() ? "Starting document " : "Discovered document ")
+                + document.fileName());
+        button.setMaxWidth(Double.MAX_VALUE);
+        button.getStyleClass().add("related-document-button");
+        button.setOnAction(event -> openDocument(document.documentId(), document.fileName(), traversalPage,
+                selectedNavigation, "BFS traversal", contentScroll.getVvalue()));
+        return button;
+    }
+
+    private VBox createTraversalErrorPage(SearchEngineService.IndexedDocument start) {
+        VBox page = createTraversalPageShell(start);
+        Label error = new Label("The graph traversal could not be completed. Return to the document and try again.");
+        error.getStyleClass().add("empty-copy");
+        error.setWrapText(true);
+        page.getChildren().add(error);
+        return page;
+    }
+
+    private VBox createDocumentUnavailablePage(String fileName, int documentId, String message) {
+        VBox page = createDocumentPageShell(fileName, documentId);
         Label title = new Label("Document unavailable");
         title.getStyleClass().add("empty-title");
         Label copy = new Label(message);
@@ -616,9 +1015,15 @@ public final class SearchHomeController {
         page.getStyleClass().add("document-page");
         page.setMaxWidth(1040);
 
-        Button back = new Button("Back to results");
+        String backText = switch (documentReturnSection) {
+            case "Documents" -> "Back to documents";
+            case "BFS traversal" -> "Back to BFS traversal";
+            case "Document" -> "Back to document";
+            default -> "Back to results";
+        };
+        Button back = new Button(backText);
         back.getStyleClass().add("back-button");
-        back.setOnAction(event -> returnToResults());
+        back.setOnAction(event -> returnToDocumentOrigin());
         Label eyebrow = new Label("DOCUMENT VIEWER");
         eyebrow.getStyleClass().add("eyebrow");
         Label title = new Label(fileName);
@@ -631,18 +1036,27 @@ public final class SearchHomeController {
         return page;
     }
 
-    private void returnToResults() {
+    private void returnToDocumentOrigin() {
+        returnToPage(documentReturnPage, documentReturnNavigation,
+                documentReturnSection, documentReturnScrollPosition);
+    }
+
+    private void returnToPage(Node page, Button navigation, String section, double scrollPosition) {
         if (activeDocumentTask != null) {
             activeDocumentTask.cancel(true);
             activeDocumentTask = null;
         }
-        if (resultsPage == null) {
+        if (activeTraversalTask != null) {
+            activeTraversalTask.cancel(true);
+            activeTraversalTask = null;
+        }
+        if (page == null) {
             showSearch();
             return;
         }
-        setActiveNavigation(searchNavigation, "Results");
-        pageHost.getChildren().setAll(resultsPage);
-        Platform.runLater(() -> contentScroll.setVvalue(resultsScrollPosition));
+        setActiveNavigation(navigation == null ? searchNavigation : navigation, section);
+        pageHost.getChildren().setAll(page);
+        Platform.runLater(() -> contentScroll.setVvalue(scrollPosition));
     }
 
     private void moveSearchBlockTo(VBox destination) {
@@ -660,11 +1074,18 @@ public final class SearchHomeController {
         return spacer;
     }
 
-    private void updateRecentSearch(String query, SearchEngineService.Mode mode) {
-        String modeLabel = mode == SearchEngineService.Mode.ALL_TERMS ? "All terms" : "Any term";
-        recentSearchCount.setText("1");
-        recentSearchTitle.setText(query);
-        recentSearchDescription.setText("Latest " + modeLabel + " query in this session.");
+    private void updateRecentSearchCard() {
+        recentSearchCount.setText(Integer.toString(historyEntries.size()));
+        if (historyEntries.isEmpty()) {
+            recentSearchTitle.setText("No searches yet");
+            recentSearchDescription.setText("Your latest search will appear here.");
+            return;
+        }
+        SearchHistoryEntry latest = historyEntries.getFirst();
+        String modeLabel = latest.mode() == SearchEngineService.Mode.ALL_TERMS ? "All terms" : "Any term";
+        recentSearchTitle.setText(latest.query());
+        recentSearchDescription.setText("Latest " + modeLabel + " search · "
+                + HISTORY_TIME_FORMAT.format(latest.searchedAt()));
     }
 
     private void setBusy(boolean busy) {
@@ -735,6 +1156,10 @@ public final class SearchHomeController {
             item.getStyleClass().remove("active");
         }
         selected.getStyleClass().add("active");
+        selectedNavigation = selected;
         pageName.setText(section);
+    }
+
+    private record SearchExecution(SearchEngineService.SearchResponse response, String historyError) {
     }
 }

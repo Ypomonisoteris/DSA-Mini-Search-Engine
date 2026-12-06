@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Set;
 import java.util.ServiceLoader;
 import java.util.Optional;
@@ -99,6 +100,21 @@ class SearchEngineServiceIntegrationTest {
                 document.get().content());
         assertTrue(service.documentById(-1).isEmpty());
         assertTrue(service.documentById(4).isEmpty());
+    }
+
+    @Test
+    void relatedRecommendationsCanBeOpenedThroughTheExistingDocumentService() throws IOException {
+        Files.writeString(documents.resolve("05-related.txt"), "rocket orbit satellite signals mission control");
+        service.load(documents);
+
+        List<SearchEngineService.RelatedDocument> related = service.relatedDocuments(0, 5);
+
+        assertTrue(related.stream().anyMatch(item -> item.document().fileName().equals("05-related.txt")));
+        SearchEngineService.RelatedDocument recommendation = related.stream()
+                .filter(item -> item.document().fileName().equals("05-related.txt"))
+                .findFirst()
+                .orElseThrow();
+        assertEquals(recommendation.document(), service.documentById(recommendation.document().documentId()).orElseThrow());
     }
 
     @Test

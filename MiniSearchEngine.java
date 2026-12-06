@@ -352,6 +352,11 @@ public class MiniSearchEngine {
 
         // ---- indexing ----
         void loadFolder(Path folder) throws IOException {
+            loadFolder(folder, true);
+        }
+
+        /** Desktop adapter can skip the CLI graph because it builds a scored relationship graph. */
+        void loadFolder(Path folder, boolean buildCliGraph) throws IOException {
             Queue<Path> q = new Queue<>();
             List<Path> files = new ArrayList<>();
             try (var stream = Files.list(folder)) {
@@ -363,7 +368,7 @@ public class MiniSearchEngine {
                 Path p = q.dequeue();
                 indexDoc(new Document(docs.size(), p.getFileName().toString(), Files.readString(p)));
             }
-            buildGraph();
+            if (buildCliGraph) buildGraph();
         }
 
         void indexDoc(Document doc) {
