@@ -37,7 +37,7 @@ public class MiniSearchEngine {
     // ------------------------------------------------------------------
     static List<String> tokenize(String text) {
         List<String> tokens = new ArrayList<>();
-        for (String w : text.toLowerCase().split("[^a-z0-9]+")) {
+        for (String w : text.toLowerCase(Locale.ROOT).split("[^a-z0-9]+")) {
             if (!w.isEmpty() && !STOPWORDS.contains(w)) tokens.add(w);
         }
         return tokens;
@@ -233,7 +233,8 @@ public class MiniSearchEngine {
     }
 
     /** Keep only the k best items. */
-    static List<Scored> topK(List<Scored> items, int k) {
+    static List<Scored> topK(Iterable<Scored> items, int k) {
+        if (k <= 0) return new ArrayList<>();
         MinHeap heap = new MinHeap();
         for (Scored item : items) {
             if (heap.size() < k) heap.push(item);
@@ -341,6 +342,7 @@ public class MiniSearchEngine {
     static class SearchResult {
         List<Scored> ranked = new ArrayList<>();
         List<String[]> hints = new ArrayList<>();      // {typed, suggestion}
+        int totalMatches;
     }
 
     static class Engine {
@@ -360,7 +362,9 @@ public class MiniSearchEngine {
             Queue<Path> q = new Queue<>();
             List<Path> files = new ArrayList<>();
             try (var stream = Files.list(folder)) {
-                stream.filter(p -> p.toString().endsWith(".txt")).forEach(files::add);
+                stream.filter(Files::isRegularFile)
+                        .filter(p -> p.toString().endsWith(".txt"))
+                        .forEach(files::add);
             }
             Collections.sort(files);
             for (Path p : files) q.enqueue(p);
@@ -483,11 +487,11 @@ public class MiniSearchEngine {
                     scores.merge(ids[i], norm * w, Double::sum);
                 }
             }
-            List<Scored> all = new ArrayList<>();
-            for (Map.Entry<Integer, Double> e : scores.entrySet()) {
-                all.add(new Scored(Math.round(e.getValue() * 1e6) / 1e6, e.getKey()));
-            }
-            List<Scored> best = topK(all, k);                                        // heap
+            res.totalMatches = scores.size();
+            Iterable<Scored> scored = () -> scores.entrySet().stream()
+                    .map(e -> new Scored(Math.round(e.getValue() * 1e6) / 1e6, e.getKey()))
+                    .iterator();
+            List<Scored> best = topK(scored, k);                                     // heap
             res.ranked = mergeSort(best, (x, y) -> {                                 // sort
                 int c = Double.compare(y.score, x.score);
                 return c != 0 ? c : Integer.compare(x.docId, y.docId);
@@ -496,7 +500,7 @@ public class MiniSearchEngine {
         }
 
         String snippet(Document doc, List<String> terms, int width) {
-            String low = doc.text.toLowerCase();
+            String low = doc.text.toLowerCase(Locale.ROOT);
             for (String t : terms) {
                 int pos = low.indexOf(t);
                 if (pos != -1) {
@@ -600,7 +604,8 @@ public class MiniSearchEngine {
             if (line.equals("/help")) {
                 System.out.println(HELP);
             } else if (line.startsWith("/complete ")) {
-                List<String> r = engine.trie.autocomplete(line.substring(10).trim().toLowerCase(), 8);
+                List<String> r = engine.trie.autocomplete(
+                        line.substring(10).trim().toLowerCase(Locale.ROOT), 8);
                 System.out.println("  " + (r.isEmpty() ? "no matches" : r));
             } else if (line.startsWith("/related ")) {
                 for (int[] r : engine.related(Integer.parseInt(line.substring(9).trim()), 2)) {
