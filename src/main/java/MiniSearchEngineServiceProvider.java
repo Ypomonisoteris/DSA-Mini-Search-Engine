@@ -6,8 +6,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 
-import seek7.service.SearchEngineService;
 import seek7.service.DocumentRelationshipGraph;
+import seek7.service.SearchEngineService;
 
 /**
  * Adapts the legacy default-package engine to the named-package desktop app.
@@ -60,9 +60,9 @@ public final class MiniSearchEngineServiceProvider implements SearchEngineServic
 
     @Override
     public SearchResponse search(String query, Mode mode, int resultLimit) {
-        int allMatchesLimit = Math.max(1, engine.docs.size());
+        int rankedLimit = Math.max(1, Math.min(Math.max(0, resultLimit), Math.max(1, engine.docs.size())));
         MiniSearchEngine.SearchResult result = engine.search(
-                query, allMatchesLimit, mode == Mode.ALL_TERMS);
+                query, rankedLimit, mode == Mode.ALL_TERMS);
 
         List<SearchHit> hits = new ArrayList<>();
         int hitLimit = Math.min(Math.max(0, resultLimit), result.ranked.size());
@@ -78,7 +78,7 @@ public final class MiniSearchEngineServiceProvider implements SearchEngineServic
         for (String[] hint : result.hints) {
             spellingHints.add(new SpellingHint(hint[0], hint[1]));
         }
-        return new SearchResponse(result.ranked.size(), hits, spellingHints);
+        return new SearchResponse(result.totalMatches, hits, spellingHints);
     }
 
     @Override

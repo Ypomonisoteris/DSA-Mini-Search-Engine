@@ -1,4 +1,4 @@
-/* SEEK7 v1.4.0 dark professional interface */
+/* SEEK7 v1.5.0 dark professional interface */
 .app-shell {
     -fx-font-family: "Inter";
     -fx-background-color: #0B1020;
@@ -622,31 +622,6 @@
     -fx-background-radius: 99;
 }
 
-.placeholder-page {
-    -fx-background-color: transparent;
-}
-
-.placeholder-note {
-    -fx-padding: 20;
-    -fx-background-color: #151E30;
-    -fx-background-radius: 12;
-    -fx-border-color: #263349;
-    -fx-border-radius: 12;
-}
-
-.placeholder-note-title {
-    -fx-font-family: "JetBrains Mono";
-    -fx-font-size: 9px;
-    -fx-font-weight: 700;
-    -fx-letter-spacing: 0.7px;
-    -fx-text-fill: #7FA9E8;
-}
-
-.placeholder-note-copy {
-    -fx-font-size: 12px;
-    -fx-text-fill: #91A1B8;
-}
-
 .results-page, .document-page {
     -fx-padding: 40 56 56 56;
     -fx-alignment: TOP_LEFT;
@@ -865,6 +840,34 @@
 
 .history-entry-list, .traversal-list {
     -fx-padding: 2 0 0 0;
+}
+
+.virtual-list, .virtual-list .virtual-flow, .virtual-list .viewport {
+    -fx-background-color: transparent;
+}
+
+.virtual-list .list-cell {
+    -fx-background-color: transparent;
+    -fx-padding: 4 0 4 0;
+}
+
+.virtual-list .list-cell:filled:selected,
+.virtual-list .list-cell:focused:selected {
+    -fx-background-color: transparent;
+}
+
+.virtual-list .scroll-bar:vertical {
+    -fx-background-color: transparent;
+    -fx-pref-width: 9;
+}
+
+.virtual-list .scroll-bar:vertical .thumb {
+    -fx-background-color: #334155;
+    -fx-background-radius: 99;
+}
+
+.virtual-list .scroll-bar:vertical .track {
+    -fx-background-color: transparent;
 }
 
 .history-entry-card, .related-document-button {

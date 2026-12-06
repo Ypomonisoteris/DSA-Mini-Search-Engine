@@ -1,6 +1,11 @@
 package seek7.service;
 
+import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStreamReader;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
@@ -20,6 +25,7 @@ import java.util.Objects;
 public final class SearchHistoryStore {
     private static final String FILE_HEADER = "SEEK7_HISTORY_V1";
     private static final int DEFAULT_CAPACITY = 100;
+    private static final int MAX_ROWS_TO_SCAN = 10_000;
 
     private final Path file;
     private final int capacity;
@@ -39,25 +45,39 @@ public final class SearchHistoryStore {
 
     /** Loads valid rows, skipping malformed rows and treating missing files as empty. */
     public synchronized List<SearchHistoryEntry> load() throws IOException {
-        entries.clear();
         if (!Files.exists(file)) {
+            entries.clear();
             return List.of();
         }
 
-        List<String> lines = Files.readAllLines(file, StandardCharsets.UTF_8);
-        if (lines.isEmpty() || !FILE_HEADER.equals(lines.getFirst())) {
-            return List.of();
-        }
-
-        SearchHistoryEntry previous = null;
-        for (int i = 1; i < lines.size() && entries.size() < capacity; i++) {
-            SearchHistoryEntry entry = parseLine(lines.get(i));
-            if (entry == null || sameSearch(entry, previous)) {
-                continue;
+        ArrayDeque<SearchHistoryEntry> loaded = new ArrayDeque<>();
+        var decoder = StandardCharsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPLACE)
+                .onUnmappableCharacter(CodingErrorAction.REPLACE);
+        try (BufferedReader reader = new BufferedReader(
+                new InputStreamReader(Files.newInputStream(file), decoder))) {
+            if (!FILE_HEADER.equals(reader.readLine())) {
+                entries.clear();
+                return List.of();
             }
-            entries.addLast(entry);
-            previous = entry;
+
+            SearchHistoryEntry previous = null;
+            for (int rows = 0; rows < MAX_ROWS_TO_SCAN && loaded.size() < capacity; rows++) {
+                String line = reader.readLine();
+                if (line == null) {
+                    break;
+                }
+                SearchHistoryEntry entry = parseLine(line);
+                if (entry == null || sameSearch(entry, previous)) {
+                    continue;
+                }
+                loaded.addLast(entry);
+                previous = entry;
+            }
         }
+
+        entries.clear();
+        entries.addAll(loaded);
         return snapshot();
     }
 
@@ -65,20 +85,25 @@ public final class SearchHistoryStore {
     public synchronized List<SearchHistoryEntry> record(String query, SearchEngineService.Mode mode)
             throws IOException {
         SearchHistoryEntry entry = new SearchHistoryEntry(query, Instant.now(), mode);
-        if (entries.isEmpty() || !sameSearch(entry, entries.peekFirst())) {
-            entries.addFirst(entry);
-            while (entries.size() > capacity) {
-                entries.removeLast();
-            }
-            save();
+        if (!entries.isEmpty() && sameSearch(entry, entries.peekFirst())) {
+            return snapshot();
         }
+
+        ArrayDeque<SearchHistoryEntry> updated = new ArrayDeque<>(entries);
+        updated.addFirst(entry);
+        while (updated.size() > capacity) {
+            updated.removeLast();
+        }
+        save(updated);
+        entries.clear();
+        entries.addAll(updated);
         return snapshot();
     }
 
-    /** Clears memory and disk together. */
+    /** Clears memory and disk together; failed writes leave the in-memory history intact. */
     public synchronized List<SearchHistoryEntry> clear() throws IOException {
+        save(List.of());
         entries.clear();
-        save();
         return List.of();
     }
 
@@ -94,16 +119,16 @@ public final class SearchHistoryStore {
         return List.copyOf(entries);
     }
 
-    private void save() throws IOException {
+    private void save(Iterable<SearchHistoryEntry> rows) throws IOException {
         Path parent = file.getParent();
         if (parent != null) {
             Files.createDirectories(parent);
         }
         Path temporary = Files.createTempFile(parent, "seek7-history-", ".tmp");
         try {
-            List<String> lines = new ArrayList<>(entries.size() + 1);
+            List<String> lines = new ArrayList<>();
             lines.add(FILE_HEADER);
-            for (SearchHistoryEntry entry : entries) {
+            for (SearchHistoryEntry entry : rows) {
                 String query = Base64.getEncoder().encodeToString(entry.query().getBytes(StandardCharsets.UTF_8));
                 lines.add(entry.searchedAt() + "\t" + entry.mode().name() + "\t" + query);
             }
@@ -127,12 +152,17 @@ public final class SearchHistoryStore {
         try {
             Instant timestamp = Instant.parse(fields[0]);
             SearchEngineService.Mode mode = SearchEngineService.Mode.valueOf(fields[1]);
-            String query = new String(Base64.getDecoder().decode(fields[2]), StandardCharsets.UTF_8);
+            byte[] bytes = Base64.getDecoder().decode(fields[2]);
+            String query = StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(bytes))
+                    .toString();
             if (query.isBlank()) {
                 return null;
             }
             return new SearchHistoryEntry(query, timestamp, mode);
-        } catch (IllegalArgumentException exception) {
+        } catch (IllegalArgumentException | CharacterCodingException exception) {
             return null;
         }
     }

@@ -1,5 +1,9 @@
 package seek7.ui;
 
+import java.io.IOException;
+import java.nio.file.Path;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -10,20 +14,19 @@ import java.util.concurrent.Executors;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
-import java.io.IOException;
-import java.nio.file.Path;
-import java.time.ZoneId;
-import java.time.format.DateTimeFormatter;
 
 import javafx.application.Platform;
+import javafx.collections.FXCollections;
 import javafx.concurrent.Task;
 import javafx.fxml.FXML;
-import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.AccessibleRole;
+import javafx.scene.Node;
 import javafx.scene.control.Button;
 import javafx.scene.control.ContentDisplay;
 import javafx.scene.control.Label;
+import javafx.scene.control.ListCell;
+import javafx.scene.control.ListView;
 import javafx.scene.control.ScrollPane;
 import javafx.scene.control.TextArea;
 import javafx.scene.control.TextField;
@@ -32,7 +35,6 @@ import javafx.scene.control.ToggleGroup;
 import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyEvent;
 import javafx.scene.layout.HBox;
-import javafx.scene.Node;
 import javafx.scene.layout.Pane;
 import javafx.scene.layout.Region;
 import javafx.scene.layout.StackPane;
@@ -48,6 +50,7 @@ import seek7.ui.components.IconFactory;
 /** Controls search, results, and document reading views. */
 public final class SearchHomeController {
     private static final int MAX_VISIBLE_SUGGESTIONS = 8;
+    private static final int MAX_VISIBLE_RESULTS = 200;
     private static final int MAX_RELATED_DOCUMENTS = 5;
     private static final DateTimeFormatter HISTORY_TIME_FORMAT = DateTimeFormatter
             .ofPattern("MMM d, yyyy · h:mm a")
@@ -112,6 +115,9 @@ public final class SearchHomeController {
     private boolean autocompleteDismissed;
     private boolean suppressAutocompleteRefresh;
     private boolean searchInProgress;
+    private boolean closed;
+    private long navigationGeneration;
+    private Task<SearchExecution> activeSearchTask;
     private Task<Optional<SearchEngineService.IndexedDocument>> activeDocumentTask;
     private Task<List<SearchEngineService.TraversalDocument>> activeTraversalTask;
 
@@ -158,12 +164,21 @@ public final class SearchHomeController {
     }
 
     public void setSearchEngineService(SearchEngineService service) {
+        if (closed) {
+            return;
+        }
         searchEngineService = service;
         documentCount.setText(Integer.toString(service.documentCount()));
         hideFeedback();
+        if (selectedNavigation == documentsNavigation) {
+            showDocuments();
+        }
     }
 
     public void setIndexingStatus(String message, boolean failed) {
+        if (closed) {
+            return;
+        }
         showFeedback(message, failed ? "feedback-error" : "feedback-working");
     }
 
@@ -180,6 +195,11 @@ public final class SearchHomeController {
     }
 
     public void close() {
+        closed = true;
+        if (activeSearchTask != null) {
+            activeSearchTask.cancel(true);
+            activeSearchTask = null;
+        }
         if (activeDocumentTask != null) {
             activeDocumentTask.cancel(true);
         }
@@ -191,6 +211,8 @@ public final class SearchHomeController {
 
     @FXML
     private void showSearch() {
+        navigationGeneration++;
+        cancelPageTasks();
         setActiveNavigation(searchNavigation, "Search");
         moveSearchBlockTo(heroSection);
         pageHost.getChildren().setAll(searchPage);
@@ -199,6 +221,8 @@ public final class SearchHomeController {
 
     @FXML
     private void showDocuments() {
+        navigationGeneration++;
+        cancelPageTasks();
         setActiveNavigation(documentsNavigation, "Documents");
         documentsPage = createDocumentsPage();
         pageHost.getChildren().setAll(documentsPage);
@@ -207,6 +231,8 @@ public final class SearchHomeController {
 
     @FXML
     private void showHistory() {
+        navigationGeneration++;
+        cancelPageTasks();
         setActiveNavigation(historyNavigation, "Search History");
         historyPage = createHistoryPage();
         pageHost.getChildren().setAll(historyPage);
@@ -215,8 +241,43 @@ public final class SearchHomeController {
 
     @FXML
     private void showSettings() {
-        showPlaceholder(settingsNavigation, "Settings", "Preferences", "Make this workspace yours.",
-                "Workspace preferences will be available in a future SEEK7 update.");
+        navigationGeneration++;
+        cancelPageTasks();
+        setActiveNavigation(settingsNavigation, "Settings");
+        VBox page = new VBox(22);
+        page.getStyleClass().add("results-page");
+        page.setMaxWidth(1040);
+
+        Label eyebrow = new Label("WORKSPACE");
+        eyebrow.getStyleClass().add("eyebrow");
+        Label title = new Label("SEEK7 preferences");
+        title.getStyleClass().add("page-heading");
+        Label description = new Label("Local search settings and storage locations for this workspace.");
+        description.getStyleClass().add("page-description");
+        VBox header = new VBox(8, eyebrow, title, description);
+
+        VBox details = new VBox(12,
+                createSettingsCard("Appearance", "Dark Professional theme"),
+                createSettingsCard("Search history", historyStore.file().toString()),
+                createSettingsCard("Document relationships", "At least "
+                        + seek7.service.DocumentRelationshipGraph.MIN_SHARED_KEYWORDS
+                        + " shared terms and cosine similarity of "
+                        + String.format(Locale.ROOT, "%.2f",
+                                seek7.service.DocumentRelationshipGraph.MIN_SIMILARITY)));
+        page.getChildren().addAll(header, details);
+        pageHost.getChildren().setAll(page);
+        contentScroll.setVvalue(0.0);
+    }
+
+    private VBox createSettingsCard(String name, String value) {
+        Label title = new Label(name);
+        title.getStyleClass().add("card-title");
+        Label detail = new Label(value);
+        detail.getStyleClass().add("empty-copy");
+        detail.setWrapText(true);
+        VBox card = new VBox(8, title, detail);
+        card.getStyleClass().add("overview-card");
+        return card;
     }
 
     private VBox createHistoryPage() {
@@ -307,14 +368,24 @@ public final class SearchHomeController {
             }
         };
         task.setOnSucceeded(event -> {
+            if (closed) {
+                return;
+            }
             historyEntries = task.getValue();
             historyStatusMessage = "";
             updateRecentSearchCard();
-            showHistory();
+            if (selectedNavigation == historyNavigation) {
+                showHistory();
+            }
         });
         task.setOnFailed(event -> {
+            if (closed) {
+                return;
+            }
             historyStatusMessage = "Search history could not be cleared from local storage.";
-            showHistory();
+            if (selectedNavigation == historyNavigation) {
+                showHistory();
+            }
         });
         searchExecutor.execute(task);
     }
@@ -337,33 +408,55 @@ public final class SearchHomeController {
         description.getStyleClass().add("page-description");
         VBox header = new VBox(8, eyebrow, title, description);
 
-        VBox list = new VBox(10);
-        list.getStyleClass().add("result-card-list");
-        if (searchEngineService == null || searchEngineService.indexedDocuments().isEmpty()) {
+        List<SearchEngineService.IndexedDocument> documents = searchEngineService == null
+                ? List.of() : searchEngineService.indexedDocuments();
+        if (searchEngineService == null) {
+            Label loading = new Label("The local index is still loading.");
+            loading.getStyleClass().add("viewer-loading");
+            page.getChildren().addAll(topRow, header, loading);
+            return page;
+        }
+        if (documents.isEmpty()) {
             Label empty = new Label("No indexed text documents are available.");
             empty.getStyleClass().add("empty-copy");
-            list.getChildren().add(empty);
+            VBox emptyState = new VBox(10, empty);
+            emptyState.getStyleClass().add("results-empty-state");
+            page.getChildren().addAll(topRow, header, emptyState);
         } else {
-            for (SearchEngineService.IndexedDocument document : searchEngineService.indexedDocuments()) {
-                Label fileName = new Label(document.fileName());
-                fileName.getStyleClass().add("related-document-title");
-                Label id = new Label("Document ID " + document.documentId());
-                id.getStyleClass().add("related-document-detail");
-                HBox graphic = new HBox(12, fileName, flexibleSpace(), id);
-                graphic.setAlignment(Pos.CENTER_LEFT);
-                graphic.setMaxWidth(Double.MAX_VALUE);
-                Button item = new Button();
-                item.setGraphic(graphic);
-                item.setAccessibleText("Open " + document.fileName());
-                item.setMaxWidth(Double.MAX_VALUE);
-                item.getStyleClass().add("related-document-button");
-                item.setOnAction(event -> openDocument(document.documentId(), document.fileName(),
-                        documentsPage, documentsNavigation, "Documents", 0.0));
-                list.getChildren().add(item);
-            }
+            ListView<SearchEngineService.IndexedDocument> list = new ListView<>(
+                    FXCollections.observableArrayList(documents));
+            list.getStyleClass().add("virtual-list");
+            list.setCellFactory(view -> new ListCell<>() {
+                @Override
+                protected void updateItem(SearchEngineService.IndexedDocument document, boolean empty) {
+                    super.updateItem(document, empty);
+                    setText(null);
+                    setGraphic(empty || document == null ? null : createDocumentButton(document));
+                }
+            });
+            list.setPrefHeight(Math.min(700.0, Math.max(240.0, documents.size() * 72.0)));
+            page.getChildren().addAll(topRow, header, list);
         }
-        page.getChildren().addAll(topRow, header, list);
         return page;
+    }
+
+    private Button createDocumentButton(SearchEngineService.IndexedDocument document) {
+        Label fileName = new Label(document.fileName());
+        fileName.getStyleClass().add("related-document-title");
+        fileName.setWrapText(true);
+        Label id = new Label("Document ID " + document.documentId());
+        id.getStyleClass().add("related-document-detail");
+        HBox graphic = new HBox(12, fileName, flexibleSpace(), id);
+        graphic.setAlignment(Pos.CENTER_LEFT);
+        graphic.setMaxWidth(Double.MAX_VALUE);
+        Button item = new Button();
+        item.setGraphic(graphic);
+        item.setAccessibleText("Open " + document.fileName());
+        item.setMaxWidth(Double.MAX_VALUE);
+        item.getStyleClass().add("related-document-button");
+        item.setOnAction(event -> openDocument(document.documentId(), document.fileName(),
+                documentsPage, documentsNavigation, "Documents", contentScroll.getVvalue()));
+        return item;
     }
 
     @FXML
@@ -397,26 +490,37 @@ public final class SearchHomeController {
         showFeedback("Searching local documents...", "feedback-working");
 
         SearchEngineService service = searchEngineService;
+        long submittedNavigationGeneration = navigationGeneration;
         Task<SearchExecution> task = new Task<>() {
             @Override
             protected SearchExecution call() {
                 SearchEngineService.SearchResponse response = service.search(
-                        parsed.query(), parsed.mode(), Integer.MAX_VALUE);
+                        parsed.query(), parsed.mode(), MAX_VISIBLE_RESULTS);
+                if (isCancelled()) {
+                    return null;
+                }
                 String historyError = "";
+                List<SearchHistoryEntry> currentHistory;
                 try {
-                    historyEntries = historyStore.record(parsed.query(), parsed.mode());
+                    currentHistory = historyStore.record(parsed.query(), parsed.mode());
                 } catch (IOException exception) {
-                    historyEntries = historyStore.entries();
+                    currentHistory = historyStore.entries();
                     historyError = "The search completed, but its history could not be saved.";
                 }
-                return new SearchExecution(response, historyError);
+                return new SearchExecution(response, currentHistory, historyError);
             }
         };
+        activeSearchTask = task;
         task.setOnSucceeded(event -> {
+            if (closed || activeSearchTask != task) {
+                return;
+            }
+            activeSearchTask = null;
             searchInProgress = false;
             setBusy(false);
             SearchExecution execution = task.getValue();
             lastSearchResponse = execution.response();
+            historyEntries = execution.historyEntries();
             lastSubmittedQuery = parsed.query();
             lastSubmittedMode = parsed.mode();
             if (!execution.historyError().isEmpty()) {
@@ -425,13 +529,24 @@ public final class SearchHomeController {
                 historyStatusMessage = "";
             }
             hideFeedback();
-            showResultsPage(parsed.query(), parsed.mode(), lastSearchResponse);
+            if (navigationGeneration == submittedNavigationGeneration) {
+                showResultsPage(parsed.query(), parsed.mode(), lastSearchResponse);
+            } else if (selectedNavigation == historyNavigation) {
+                historyPage = createHistoryPage();
+                pageHost.getChildren().setAll(historyPage);
+            }
             updateRecentSearchCard();
         });
         task.setOnFailed(event -> {
+            if (closed || activeSearchTask != task) {
+                return;
+            }
+            activeSearchTask = null;
             searchInProgress = false;
             setBusy(false);
-            showFeedback("Search could not be completed. Please try again.", "feedback-error");
+            if (navigationGeneration == submittedNavigationGeneration) {
+                showFeedback("Search could not be completed. Please try again.", "feedback-error");
+            }
         });
         searchExecutor.execute(task);
     }
@@ -584,21 +699,34 @@ public final class SearchHomeController {
         pageHeader.getStyleClass().add("results-page-heading");
 
         VBox suggestions = createSpellingSuggestions(query, mode, response.spellingHints());
-        VBox cards = new VBox(12);
-        cards.getStyleClass().add("result-card-list");
+        Node resultList;
         if (response.hits().isEmpty()) {
-            cards.getChildren().add(createEmptyResultsState(query));
+            resultList = createEmptyResultsState(query);
         } else {
-            for (int i = 0; i < response.hits().size(); i++) {
-                cards.getChildren().add(createResultCard(i + 1, response.hits().get(i), query));
-            }
+            resultList = createResultsList(response.hits(), query);
         }
 
-        resultsPage.getChildren().addAll(topRow, pageHeader, searchBlock, suggestions, cards);
+        resultsPage.getChildren().addAll(topRow, pageHeader, searchBlock, suggestions, resultList);
         hideSuggestions();
         setActiveNavigation(searchNavigation, "Results");
         pageHost.getChildren().setAll(resultsPage);
         contentScroll.setVvalue(0.0);
+    }
+
+    private ListView<SearchEngineService.SearchHit> createResultsList(
+            List<SearchEngineService.SearchHit> hits, String query) {
+        ListView<SearchEngineService.SearchHit> list = new ListView<>(FXCollections.observableArrayList(hits));
+        list.getStyleClass().add("virtual-list");
+        list.setCellFactory(view -> new ListCell<>() {
+            @Override
+            protected void updateItem(SearchEngineService.SearchHit hit, boolean empty) {
+                super.updateItem(hit, empty);
+                setText(null);
+                setGraphic(empty || hit == null ? null : createResultCard(getIndex() + 1, hit, query));
+            }
+        });
+        list.setPrefHeight(Math.min(720.0, Math.max(190.0, hits.size() * 150.0)));
+        return list;
     }
 
     private static String resultCountText(SearchEngineService.SearchResponse response) {
@@ -772,7 +900,7 @@ public final class SearchHomeController {
         };
         activeDocumentTask = task;
         task.setOnSucceeded(event -> {
-            if (activeDocumentTask != task) {
+            if (closed || activeDocumentTask != task) {
                 return;
             }
             activeDocumentTask = null;
@@ -784,7 +912,7 @@ public final class SearchHomeController {
             contentScroll.setVvalue(0.0);
         });
         task.setOnFailed(event -> {
-            if (activeDocumentTask != task) {
+            if (closed || activeDocumentTask != task) {
                 return;
             }
             activeDocumentTask = null;
@@ -858,8 +986,16 @@ public final class SearchHomeController {
         SearchEngineService.IndexedDocument document = recommendation.document();
         Label title = new Label(document.fileName());
         title.getStyleClass().add("related-document-title");
-        Label detail = new Label("Shared: " + String.join(", ", recommendation.sharedKeywords()));
+        title.setWrapText(true);
+        List<String> sharedKeywords = recommendation.sharedKeywords();
+        int visibleKeywordCount = Math.min(8, sharedKeywords.size());
+        String sharedText = String.join(", ", sharedKeywords.subList(0, visibleKeywordCount));
+        if (sharedKeywords.size() > visibleKeywordCount) {
+            sharedText += " and " + (sharedKeywords.size() - visibleKeywordCount) + " more";
+        }
+        Label detail = new Label("Shared: " + sharedText);
         detail.getStyleClass().add("related-document-detail");
+        detail.setWrapText(true);
         Label score = new Label(String.format(Locale.ROOT, "Similarity %.3f", recommendation.similarity()));
         score.getStyleClass().add("related-document-score");
         HBox graphic = new HBox(12, new VBox(5, title, detail), flexibleSpace(), score);
@@ -896,7 +1032,7 @@ public final class SearchHomeController {
         };
         activeTraversalTask = task;
         task.setOnSucceeded(event -> {
-            if (activeTraversalTask != task) {
+            if (closed || activeTraversalTask != task) {
                 return;
             }
             activeTraversalTask = null;
@@ -905,7 +1041,7 @@ public final class SearchHomeController {
             contentScroll.setVvalue(0.0);
         });
         task.setOnFailed(event -> {
-            if (activeTraversalTask != task) {
+            if (closed || activeTraversalTask != task) {
                 return;
             }
             activeTraversalTask = null;
@@ -931,17 +1067,26 @@ public final class SearchHomeController {
                 + (traversal.size() == 2 ? "" : "s") + " discovered in BFS order.");
         summary.getStyleClass().add("page-description");
         page.getChildren().add(summary);
-        VBox list = new VBox(10);
-        list.getStyleClass().add("traversal-list");
-        for (SearchEngineService.TraversalDocument item : traversal) {
-            list.getChildren().add(createTraversalDocumentButton(item));
-        }
+        VBox section = new VBox(10);
         if (traversal.size() == 1) {
             Label empty = new Label("This document has no qualifying graph connections.");
             empty.getStyleClass().add("empty-copy");
-            list.getChildren().add(empty);
+            section.getChildren().add(empty);
         }
-        page.getChildren().add(list);
+        ListView<SearchEngineService.TraversalDocument> list = new ListView<>(
+                FXCollections.observableArrayList(traversal));
+        list.getStyleClass().add("virtual-list");
+        list.setCellFactory(view -> new ListCell<>() {
+            @Override
+            protected void updateItem(SearchEngineService.TraversalDocument item, boolean empty) {
+                super.updateItem(item, empty);
+                setText(null);
+                setGraphic(empty || item == null ? null : createTraversalDocumentButton(item));
+            }
+        });
+        list.setPrefHeight(Math.min(700.0, Math.max(220.0, traversal.size() * 72.0)));
+        section.getChildren().add(list);
+        page.getChildren().add(section);
         return page;
     }
 
@@ -972,6 +1117,7 @@ public final class SearchHomeController {
         marker.getStyleClass().add(item.startingDocument() ? "traversal-start-marker" : "traversal-level-marker");
         Label title = new Label(document.fileName());
         title.getStyleClass().add("related-document-title");
+        title.setWrapText(true);
         Label id = new Label("Document ID " + document.documentId());
         id.getStyleClass().add("related-document-detail");
         HBox graphic = new HBox(14, marker, new VBox(5, title, id), flexibleSpace());
@@ -1042,6 +1188,18 @@ public final class SearchHomeController {
     }
 
     private void returnToPage(Node page, Button navigation, String section, double scrollPosition) {
+        navigationGeneration++;
+        cancelPageTasks();
+        if (page == null) {
+            showSearch();
+            return;
+        }
+        setActiveNavigation(navigation == null ? searchNavigation : navigation, section);
+        pageHost.getChildren().setAll(page);
+        Platform.runLater(() -> contentScroll.setVvalue(scrollPosition));
+    }
+
+    private void cancelPageTasks() {
         if (activeDocumentTask != null) {
             activeDocumentTask.cancel(true);
             activeDocumentTask = null;
@@ -1050,13 +1208,6 @@ public final class SearchHomeController {
             activeTraversalTask.cancel(true);
             activeTraversalTask = null;
         }
-        if (page == null) {
-            showSearch();
-            return;
-        }
-        setActiveNavigation(navigation == null ? searchNavigation : navigation, section);
-        pageHost.getChildren().setAll(page);
-        Platform.runLater(() -> contentScroll.setVvalue(scrollPosition));
     }
 
     private void moveSearchBlockTo(VBox destination) {
@@ -1118,39 +1269,6 @@ public final class SearchHomeController {
         suggestionList.getChildren().clear();
     }
 
-    private void showPlaceholder(Button selected, String section, String eyebrow, String heading, String message) {
-        setActiveNavigation(selected, section);
-
-        VBox content = new VBox(24);
-        content.getStyleClass().add("placeholder-page");
-        content.setPadding(new Insets(64, 64, 64, 64));
-        content.setMaxWidth(920);
-
-        Label sectionLabel = new Label(eyebrow.toUpperCase(Locale.ROOT));
-        sectionLabel.getStyleClass().add("eyebrow");
-
-        Label title = new Label(heading);
-        title.getStyleClass().add("page-heading");
-        title.setWrapText(true);
-
-        Label description = new Label(message);
-        description.getStyleClass().add("page-description");
-        description.setWrapText(true);
-        description.setMaxWidth(560);
-
-        Label noteTitle = new Label("DESIGN FOUNDATION");
-        Label noteCopy = new Label("This view is a visual shell for a later version. No application data is stored here.");
-        noteCopy.setWrapText(true);
-        VBox note = new VBox(12, noteTitle, noteCopy);
-        note.getStyleClass().add("placeholder-note");
-        noteTitle.getStyleClass().add("placeholder-note-title");
-        noteCopy.getStyleClass().add("placeholder-note-copy");
-        note.setMaxWidth(620);
-
-        content.getChildren().addAll(sectionLabel, title, description, note);
-        pageHost.getChildren().setAll(content);
-    }
-
     private void setActiveNavigation(Button selected, String section) {
         for (Button item : navigationItems) {
             item.getStyleClass().remove("active");
@@ -1160,6 +1278,8 @@ public final class SearchHomeController {
         pageName.setText(section);
     }
 
-    private record SearchExecution(SearchEngineService.SearchResponse response, String historyError) {
+    private record SearchExecution(SearchEngineService.SearchResponse response,
+                                  List<SearchHistoryEntry> historyEntries,
+                                  String historyError) {
     }
 }

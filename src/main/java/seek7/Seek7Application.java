@@ -15,7 +15,7 @@ import javafx.stage.Stage;
 import seek7.service.SearchEngineService;
 import seek7.ui.SearchHomeController;
 
-/** JavaFX entry point for the SEEK7 desktop foundation. */
+/** JavaFX entry point for the SEEK7 desktop application. */
 public final class Seek7Application extends Application {
     private static final double INITIAL_WIDTH = 1440;
     private static final double INITIAL_HEIGHT = 900;
@@ -61,9 +61,17 @@ public final class Seek7Application extends Application {
                 return null;
             }
         };
-        loadTask.setOnSucceeded(event -> controller.setSearchEngineService(searchEngineService));
-        loadTask.setOnFailed(event -> controller.setIndexingStatus(
-                "The local index could not be loaded. Check documents/ and restart SEEK7.", true));
+        loadTask.setOnSucceeded(event -> {
+            if (stage.isShowing()) {
+                controller.setSearchEngineService(searchEngineService);
+            }
+        });
+        loadTask.setOnFailed(event -> {
+            if (stage.isShowing()) {
+                controller.setIndexingStatus(
+                        "The local index could not be loaded. Check documents/ and restart SEEK7.", true);
+            }
+        });
         indexingExecutor.execute(loadTask);
     }
 

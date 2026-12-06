@@ -6,8 +6,8 @@ import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -41,11 +41,21 @@ public final class DocumentRelationshipGraph {
 
     public DocumentRelationshipGraph(Collection<SearchEngineService.IndexedDocument> indexedDocuments) {
         Objects.requireNonNull(indexedDocuments, "indexedDocuments");
-        List<SearchEngineService.IndexedDocument> ordered = indexedDocuments.stream()
-                .sorted(Comparator.comparingInt(SearchEngineService.IndexedDocument::documentId))
-                .toList();
+        List<SearchEngineService.IndexedDocument> ordered = new ArrayList<>(indexedDocuments.size());
+        for (SearchEngineService.IndexedDocument document : indexedDocuments) {
+            Objects.requireNonNull(document, "indexed document");
+            Objects.requireNonNull(document.fileName(), "document file name");
+            Objects.requireNonNull(document.content(), "document content");
+            if (document.documentId() < 0) {
+                throw new IllegalArgumentException("Document IDs must be non-negative.");
+            }
+            ordered.add(document);
+        }
+        ordered.sort(Comparator.comparingInt(SearchEngineService.IndexedDocument::documentId));
         for (SearchEngineService.IndexedDocument document : ordered) {
-            documents.put(document.documentId(), document);
+            if (documents.putIfAbsent(document.documentId(), document) != null) {
+                throw new IllegalArgumentException("Duplicate document ID: " + document.documentId());
+            }
             adjacency.put(document.documentId(), new ArrayList<>());
         }
         buildEdges(ordered);
@@ -116,32 +126,65 @@ public final class DocumentRelationshipGraph {
                 documentFrequency.merge(term, 1, Integer::sum);
             }
         }
-        List<Map<String, Double>> vectors = frequenciesByDocument.stream()
-                .map(frequencies -> toNormalizedVector(frequencies, ordered.size(), documentFrequency))
-                .toList();
 
-        for (int left = 0; left < ordered.size(); left++) {
-            for (int right = left + 1; right < ordered.size(); right++) {
-                Match match = compare(vectors.get(left), vectors.get(right));
-                if (match.sharedContributions().size() < MIN_SHARED_KEYWORDS
-                        || match.similarity() < MIN_SIMILARITY) {
-                    continue;
-                }
-                List<String> sharedKeywords = match.sharedContributions().entrySet().stream()
-                        .sorted(Map.Entry.<String, Double>comparingByValue().reversed()
-                                .thenComparing(Map.Entry::getKey))
-                        .map(Map.Entry::getKey)
-                        .toList();
-                int leftId = ordered.get(left).documentId();
-                int rightId = ordered.get(right).documentId();
-                adjacency.get(leftId).add(new Edge(rightId, match.similarity(), sharedKeywords));
-                adjacency.get(rightId).add(new Edge(leftId, match.similarity(), sharedKeywords));
-                edgeCount++;
+        Map<String, List<TermWeight>> postings = new HashMap<>();
+        for (int documentIndex = 0; documentIndex < ordered.size(); documentIndex++) {
+            Map<String, Double> vector = toNormalizedVector(frequenciesByDocument.get(documentIndex),
+                    ordered.size(), documentFrequency);
+            for (Map.Entry<String, Double> term : vector.entrySet()) {
+                postings.computeIfAbsent(term.getKey(), ignored -> new ArrayList<>())
+                        .add(new TermWeight(documentIndex, term.getValue()));
             }
         }
+        frequenciesByDocument.clear();
+
+        Map<Long, PairAccumulator> candidates = new HashMap<>();
+        for (Map.Entry<String, List<TermWeight>> term : postings.entrySet()) {
+            List<TermWeight> documentsWithTerm = term.getValue();
+            for (int left = 0; left < documentsWithTerm.size(); left++) {
+                TermWeight leftDocument = documentsWithTerm.get(left);
+                for (int right = left + 1; right < documentsWithTerm.size(); right++) {
+                    TermWeight rightDocument = documentsWithTerm.get(right);
+                    long key = pairKey(leftDocument.documentIndex(), rightDocument.documentIndex());
+                    double contribution = leftDocument.normalizedWeight() * rightDocument.normalizedWeight();
+                    candidates.computeIfAbsent(key, ignored -> new PairAccumulator())
+                            .add(term.getKey(), contribution);
+                }
+            }
+        }
+        postings.clear();
+
+        Iterator<Map.Entry<Long, PairAccumulator>> iterator = candidates.entrySet().iterator();
+        while (iterator.hasNext()) {
+            Map.Entry<Long, PairAccumulator> candidate = iterator.next();
+            PairAccumulator match = candidate.getValue();
+            if (match.sharedContributions.size() < MIN_SHARED_KEYWORDS
+                    || match.similarity < MIN_SIMILARITY) {
+                iterator.remove();
+                continue;
+            }
+            int leftIndex = (int) (candidate.getKey() >>> 32);
+            int rightIndex = (int) (long) candidate.getKey();
+            List<String> sharedKeywords = match.sharedContributions.entrySet().stream()
+                    .sorted(Map.Entry.<String, Double>comparingByValue().reversed()
+                            .thenComparing(Map.Entry::getKey))
+                    .map(Map.Entry::getKey)
+                    .toList();
+            int leftId = ordered.get(leftIndex).documentId();
+            int rightId = ordered.get(rightIndex).documentId();
+            adjacency.get(leftId).add(new Edge(rightId, match.similarity, sharedKeywords));
+            adjacency.get(rightId).add(new Edge(leftId, match.similarity, sharedKeywords));
+            edgeCount++;
+        }
+        candidates.clear();
+
         Comparator<Edge> recommendationOrder = Comparator.comparingDouble(Edge::similarity).reversed()
                 .thenComparingInt(Edge::documentId);
         adjacency.values().forEach(edges -> edges.sort(recommendationOrder));
+    }
+
+    private static long pairKey(int leftIndex, int rightIndex) {
+        return ((long) leftIndex << 32) | (rightIndex & 0xFFFF_FFFFL);
     }
 
     private static Map<String, Integer> termFrequencies(String text) {
@@ -178,28 +221,22 @@ public final class DocumentRelationshipGraph {
         return vector;
     }
 
-    private static Match compare(Map<String, Double> left, Map<String, Double> right) {
-        Map<String, Double> smaller = left.size() <= right.size() ? left : right;
-        Map<String, Double> larger = smaller == left ? right : left;
-        double similarity = 0.0;
-        Map<String, Double> shared = new HashMap<>();
-        for (Map.Entry<String, Double> term : smaller.entrySet()) {
-            Double otherWeight = larger.get(term.getKey());
-            if (otherWeight != null) {
-                double contribution = term.getValue() * otherWeight;
-                similarity += contribution;
-                shared.put(term.getKey(), contribution);
-            }
-        }
-        return new Match(similarity, shared);
-    }
-
     private record Edge(int documentId, double similarity, List<String> sharedKeywords) {
         private Edge {
             sharedKeywords = List.copyOf(sharedKeywords);
         }
     }
 
-    private record Match(double similarity, Map<String, Double> sharedContributions) {
+    private record TermWeight(int documentIndex, double normalizedWeight) {
+    }
+
+    private static final class PairAccumulator {
+        private double similarity;
+        private final Map<String, Double> sharedContributions = new HashMap<>();
+
+        private void add(String term, double contribution) {
+            similarity += contribution;
+            sharedContributions.put(term, contribution);
+        }
     }
 }
