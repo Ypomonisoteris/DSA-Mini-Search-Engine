@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Set;
 import java.util.ServiceLoader;
 import java.util.Optional;
@@ -102,12 +103,47 @@ class SearchEngineServiceIntegrationTest {
     }
 
     @Test
+    void relatedRecommendationsCanBeOpenedThroughTheExistingDocumentService() throws IOException {
+        Files.writeString(documents.resolve("05-related.txt"), "rocket orbit satellite signals mission control");
+        service.load(documents);
+
+        List<SearchEngineService.RelatedDocument> related = service.relatedDocuments(0, 5);
+
+        assertTrue(related.stream().anyMatch(item -> item.document().fileName().equals("05-related.txt")));
+        SearchEngineService.RelatedDocument recommendation = related.stream()
+                .filter(item -> item.document().fileName().equals("05-related.txt"))
+                .findFirst()
+                .orElseThrow();
+        assertEquals(recommendation.document(), service.documentById(recommendation.document().documentId()).orElseThrow());
+    }
+
+    @Test
+    void rebuildingTheServiceSynchronizesTheRelationshipGraphWithTheCurrentCollection() throws IOException {
+        Path relatedFile = documents.resolve("05-related.txt");
+        Files.writeString(relatedFile, "rocket orbit satellite signals mission control");
+        service.load(documents);
+
+        assertTrue(service.relatedDocuments(0, 5).stream()
+                .anyMatch(item -> item.document().fileName().equals("05-related.txt")));
+
+        Files.delete(relatedFile);
+        service.load(documents);
+
+        assertEquals(4, service.documentCount());
+        assertTrue(service.relatedDocuments(0, 5).isEmpty());
+    }
+
+    @Test
     void respectsExplicitResultLimitWhileKeepingMatchCount() {
         SearchEngineService.SearchResponse response = service.search(
                 "rocket orbit", SearchEngineService.Mode.ANY_TERM, 1);
+        SearchEngineService.SearchResponse none = service.search(
+                "rocket orbit", SearchEngineService.Mode.ANY_TERM, 0);
 
         assertEquals(3, response.totalMatches());
         assertEquals(1, response.hits().size());
+        assertEquals(3, none.totalMatches());
+        assertTrue(none.hits().isEmpty());
     }
 
     @Test
@@ -122,5 +158,38 @@ class SearchEngineServiceIntegrationTest {
         assertTrue(all.isValid());
         assertEquals("garlic olive", all.query());
         assertEquals(SearchEngineService.Mode.ALL_TERMS, all.mode());
+    }
+
+    @Test
+    void missingAndEmptyDocumentDirectoriesProduceAnEmptySearchIndex() throws IOException {
+        Path emptyFolder = Files.createDirectory(documents.resolve("empty-index"));
+        service.load(emptyFolder);
+
+        assertEquals(0, service.documentCount());
+        assertEquals(0, service.uniqueTermCount());
+        assertTrue(service.indexedDocuments().isEmpty());
+        assertTrue(service.search("rocket", SearchEngineService.Mode.ANY_TERM, 10).hits().isEmpty());
+        assertTrue(service.breadthFirstTraversal(0).isEmpty());
+
+        service.load(documents.resolve("missing-index"));
+        assertEquals(0, service.documentCount());
+        assertTrue(service.indexedDocuments().isEmpty());
+    }
+
+    @Test
+    void indexesAndSearchesLargeDocumentCollectionWithLimitedResponse() throws IOException {
+        for (int id = 0; id < 250; id++) {
+            Files.writeString(documents.resolve(String.format("large-%03d.txt", id)),
+                    "collection quasar" + id);
+        }
+        service.load(documents);
+
+        SearchEngineService.SearchResponse response = service.search(
+                "collection", SearchEngineService.Mode.ANY_TERM, 5);
+
+        assertEquals(254, service.documentCount());
+        assertEquals(250, response.totalMatches());
+        assertEquals(5, response.hits().size());
+        assertEquals(254, service.indexedDocuments().size());
     }
 }

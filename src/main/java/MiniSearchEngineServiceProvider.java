@@ -6,24 +6,32 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 
+import seek7.service.DocumentRelationshipGraph;
 import seek7.service.SearchEngineService;
 
 /**
  * Adapts the legacy default-package engine to the named-package desktop app.
- * The algorithms remain in MiniSearchEngine; this class only maps its API.
+ * Existing search algorithms remain in MiniSearchEngine; this adapter also builds the
+ * scored graph used by the JavaFX relationship views.
  */
 public final class MiniSearchEngineServiceProvider implements SearchEngineService {
     private static final int MAX_AUTOCOMPLETE_SUGGESTIONS = 8;
     private static final int SNIPPET_WIDTH = 90;
 
     private MiniSearchEngine.Engine engine = new MiniSearchEngine.Engine();
+    private DocumentRelationshipGraph relationshipGraph = new DocumentRelationshipGraph(List.of());
+    private List<IndexedDocument> indexedDocuments = List.of();
 
     @Override
     public void load(Path folder) throws IOException {
         engine = new MiniSearchEngine.Engine();
         if (Files.isDirectory(folder)) {
-            engine.loadFolder(folder);
+            engine.loadFolder(folder, false);
         }
+        indexedDocuments = engine.docs.stream()
+                .map(document -> new IndexedDocument(document.id, document.name, document.text))
+                .toList();
+        relationshipGraph = new DocumentRelationshipGraph(indexedDocuments);
     }
 
     @Override
@@ -52,9 +60,9 @@ public final class MiniSearchEngineServiceProvider implements SearchEngineServic
 
     @Override
     public SearchResponse search(String query, Mode mode, int resultLimit) {
-        int allMatchesLimit = Math.max(1, engine.docs.size());
+        int rankedLimit = Math.max(1, Math.min(Math.max(0, resultLimit), Math.max(1, engine.docs.size())));
         MiniSearchEngine.SearchResult result = engine.search(
-                query, allMatchesLimit, mode == Mode.ALL_TERMS);
+                query, rankedLimit, mode == Mode.ALL_TERMS);
 
         List<SearchHit> hits = new ArrayList<>();
         int hitLimit = Math.min(Math.max(0, resultLimit), result.ranked.size());
@@ -70,7 +78,7 @@ public final class MiniSearchEngineServiceProvider implements SearchEngineServic
         for (String[] hint : result.hints) {
             spellingHints.add(new SpellingHint(hint[0], hint[1]));
         }
-        return new SearchResponse(result.ranked.size(), hits, spellingHints);
+        return new SearchResponse(result.totalMatches, hits, spellingHints);
     }
 
     @Override
@@ -81,6 +89,21 @@ public final class MiniSearchEngineServiceProvider implements SearchEngineServic
 
         MiniSearchEngine.Document document = engine.docs.get(documentId);
         return Optional.of(new IndexedDocument(document.id, document.name, document.text));
+    }
+
+    @Override
+    public List<IndexedDocument> indexedDocuments() {
+        return indexedDocuments;
+    }
+
+    @Override
+    public List<RelatedDocument> relatedDocuments(int documentId, int limit) {
+        return relationshipGraph.relatedDocuments(documentId, limit);
+    }
+
+    @Override
+    public List<TraversalDocument> breadthFirstTraversal(int startDocumentId) {
+        return relationshipGraph.breadthFirstTraversal(startDocumentId);
     }
 
     private static int currentTokenStart(String query) {

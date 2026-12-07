@@ -34,6 +34,15 @@ public interface SearchEngineService {
     record IndexedDocument(int documentId, String fileName, String content) {
     }
 
+    record RelatedDocument(IndexedDocument document, double similarity, List<String> sharedKeywords) {
+        public RelatedDocument {
+            sharedKeywords = List.copyOf(sharedKeywords);
+        }
+    }
+
+    record TraversalDocument(IndexedDocument document, int distance, boolean startingDocument) {
+    }
+
     void load(Path folder) throws IOException;
 
     int documentCount();
@@ -45,4 +54,10 @@ public interface SearchEngineService {
     SearchResponse search(String query, Mode mode, int resultLimit);
 
     Optional<IndexedDocument> documentById(int documentId);
+
+    List<IndexedDocument> indexedDocuments();
+
+    List<RelatedDocument> relatedDocuments(int documentId, int limit);
+
+    List<TraversalDocument> breadthFirstTraversal(int startDocumentId);
 }
