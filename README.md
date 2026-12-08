@@ -1,6 +1,6 @@
 # SEEK7
 
-**Version 1.5.0 — Final Polish & Integration**
+**Version 1.5.1 — Search Dashboard & History Integration**
 
 SEEK7 is a local-file mini search engine developed as a Data Structures and Algorithms academic project. The JavaFX desktop app combines the original inverted-index search engine with autocomplete, ranked results, spelling hints, persistent search history, a document library and viewer, content-based related-document recommendations, and breadth-first graph exploration. The original command-line interface and its commands remain available.
 

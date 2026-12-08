@@ -52,6 +52,7 @@ public final class SearchHomeController {
     private static final int MAX_VISIBLE_SUGGESTIONS = 8;
     private static final int MAX_VISIBLE_RESULTS = 200;
     private static final int MAX_RELATED_DOCUMENTS = 5;
+    private static final int MAX_RECENT_SEARCHES = 5;
     private static final DateTimeFormatter HISTORY_TIME_FORMAT = DateTimeFormatter
             .ofPattern("MMM d, yyyy · h:mm a")
             .withZone(ZoneId.systemDefault());
@@ -68,8 +69,7 @@ public final class SearchHomeController {
     @FXML private Label documentCount;
     @FXML private Label feedbackLabel;
     @FXML private Label recentSearchCount;
-    @FXML private Label recentSearchTitle;
-    @FXML private Label recentSearchDescription;
+    @FXML private VBox recentSearchList;
     @FXML private StackPane searchIcon;
     @FXML private StackPane folderIcon;
     @FXML private StackPane pageHost;
@@ -115,9 +115,12 @@ public final class SearchHomeController {
     private boolean autocompleteDismissed;
     private boolean suppressAutocompleteRefresh;
     private boolean searchInProgress;
+    private boolean historyLoading = true;
     private boolean closed;
     private long navigationGeneration;
+    private long historyLoadGeneration;
     private Task<SearchExecution> activeSearchTask;
+    private Task<List<SearchHistoryEntry>> activeHistoryLoadTask;
     private Task<Optional<SearchEngineService.IndexedDocument>> activeDocumentTask;
     private Task<List<SearchEngineService.TraversalDocument>> activeTraversalTask;
 
@@ -132,11 +135,6 @@ public final class SearchHomeController {
         searchButton.setGraphic(IconFactory.create("search", 16));
         navigationItems = List.of(searchNavigation, documentsNavigation, historyNavigation, settingsNavigation);
         selectedNavigation = searchNavigation;
-        try {
-            historyEntries = historyStore.load();
-        } catch (IOException exception) {
-            historyStatusMessage = "Search history could not be loaded from local storage.";
-        }
         updateRecentSearchCard();
 
         ToggleGroup modeGroup = new ToggleGroup();
@@ -161,6 +159,7 @@ public final class SearchHomeController {
             }
         });
         searchInput.setOnKeyPressed(this::handleSearchKeyPressed);
+        refreshSearchHistory();
     }
 
     public void setSearchEngineService(SearchEngineService service) {
@@ -217,6 +216,7 @@ public final class SearchHomeController {
         moveSearchBlockTo(heroSection);
         pageHost.getChildren().setAll(searchPage);
         contentScroll.setVvalue(0.0);
+        refreshSearchHistory();
     }
 
     @FXML
@@ -234,9 +234,14 @@ public final class SearchHomeController {
         navigationGeneration++;
         cancelPageTasks();
         setActiveNavigation(historyNavigation, "Search History");
+        refreshSearchHistory();
+        renderHistoryPage();
+        contentScroll.setVvalue(0.0);
+    }
+
+    private void renderHistoryPage() {
         historyPage = createHistoryPage();
         pageHost.getChildren().setAll(historyPage);
-        contentScroll.setVvalue(0.0);
     }
 
     @FXML
@@ -306,13 +311,17 @@ public final class SearchHomeController {
 
         VBox list = new VBox(10);
         list.getStyleClass().add("history-entry-list");
-        if (!historyStatusMessage.isBlank()) {
+        if (historyLoading) {
+            Label notice = new Label("Loading search history...");
+            notice.getStyleClass().add("history-notice");
+            list.getChildren().add(notice);
+        } else if (!historyStatusMessage.isBlank()) {
             Label notice = new Label(historyStatusMessage);
             notice.getStyleClass().add("history-notice");
             notice.setWrapText(true);
             list.getChildren().add(notice);
         }
-        if (historyEntries.isEmpty()) {
+        if (!historyLoading && historyEntries.isEmpty() && historyStatusMessage.isBlank()) {
             Label emptyTitle = new Label("No saved searches");
             emptyTitle.getStyleClass().add("empty-title");
             Label emptyCopy = new Label("Searches will appear here after you search your local documents.");
@@ -321,16 +330,17 @@ public final class SearchHomeController {
             VBox empty = new VBox(10, emptyTitle, emptyCopy);
             empty.getStyleClass().add("results-empty-state");
             list.getChildren().add(empty);
-        } else {
+        }
+        if (!historyLoading && !historyEntries.isEmpty()) {
             for (SearchHistoryEntry entry : historyEntries) {
-                list.getChildren().add(createHistoryEntryButton(entry));
+                list.getChildren().add(createSearchEntryButton(entry, "history-entry-card"));
             }
         }
         page.getChildren().addAll(topRow, header, list);
         return page;
     }
 
-    private Button createHistoryEntryButton(SearchHistoryEntry entry) {
+    private Button createSearchEntryButton(SearchHistoryEntry entry, String styleClass) {
         Label query = new Label(entry.query());
         query.getStyleClass().add("history-query");
         query.setWrapText(true);
@@ -347,7 +357,12 @@ public final class SearchHomeController {
         item.setGraphic(content);
         item.setAccessibleText("Search again for " + entry.query());
         item.setMaxWidth(Double.MAX_VALUE);
-        item.getStyleClass().add("history-entry-card");
+        item.getStyleClass().add(styleClass);
+        if ("recent-search-entry".equals(styleClass)) {
+            item.setMinHeight(72.0);
+            item.setPrefHeight(72.0);
+            item.setMaxHeight(72.0);
+        }
         item.setOnAction(event -> runHistorySearch(entry));
         return item;
     }
@@ -361,6 +376,11 @@ public final class SearchHomeController {
 
     private void clearSearchHistory(Button clearButton) {
         clearButton.setDisable(true);
+        historyLoadGeneration++;
+        activeHistoryLoadTask = null;
+        historyLoading = true;
+        historyStatusMessage = "";
+        updateRecentSearchCard();
         Task<List<SearchHistoryEntry>> task = new Task<>() {
             @Override
             protected List<SearchHistoryEntry> call() throws IOException {
@@ -371,20 +391,26 @@ public final class SearchHomeController {
             if (closed) {
                 return;
             }
+            historyLoadGeneration++;
+            activeHistoryLoadTask = null;
             historyEntries = task.getValue();
+            historyLoading = false;
             historyStatusMessage = "";
             updateRecentSearchCard();
             if (selectedNavigation == historyNavigation) {
-                showHistory();
+                renderHistoryPage();
             }
         });
         task.setOnFailed(event -> {
             if (closed) {
                 return;
             }
+            activeHistoryLoadTask = null;
+            historyLoading = false;
             historyStatusMessage = "Search history could not be cleared from local storage.";
+            updateRecentSearchCard();
             if (selectedNavigation == historyNavigation) {
-                showHistory();
+                renderHistoryPage();
             }
         });
         searchExecutor.execute(task);
@@ -520,7 +546,10 @@ public final class SearchHomeController {
             setBusy(false);
             SearchExecution execution = task.getValue();
             lastSearchResponse = execution.response();
+            historyLoadGeneration++;
+            activeHistoryLoadTask = null;
             historyEntries = execution.historyEntries();
+            historyLoading = false;
             lastSubmittedQuery = parsed.query();
             lastSubmittedMode = parsed.mode();
             if (!execution.historyError().isEmpty()) {
@@ -532,8 +561,7 @@ public final class SearchHomeController {
             if (navigationGeneration == submittedNavigationGeneration) {
                 showResultsPage(parsed.query(), parsed.mode(), lastSearchResponse);
             } else if (selectedNavigation == historyNavigation) {
-                historyPage = createHistoryPage();
-                pageHost.getChildren().setAll(historyPage);
+                renderHistoryPage();
             }
             updateRecentSearchCard();
         });
@@ -676,7 +704,6 @@ public final class SearchHomeController {
             resultsPage.setMaxWidth(1040);
         }
         resultsPage.getChildren().clear();
-        moveSearchBlockTo(resultsPage);
 
         Button backToSearch = new Button("Back to search");
         backToSearch.getStyleClass().add("back-button");
@@ -706,7 +733,9 @@ public final class SearchHomeController {
             resultList = createResultsList(response.hits(), query);
         }
 
-        resultsPage.getChildren().addAll(topRow, pageHeader, searchBlock, suggestions, resultList);
+        moveSearchBlockTo(resultsPage);
+        resultsPage.getChildren().addAll(0, List.of(topRow, pageHeader));
+        resultsPage.getChildren().addAll(suggestions, resultList);
         hideSuggestions();
         setActiveNavigation(searchNavigation, "Results");
         pageHost.getChildren().setAll(resultsPage);
@@ -1227,16 +1256,85 @@ public final class SearchHomeController {
 
     private void updateRecentSearchCard() {
         recentSearchCount.setText(Integer.toString(historyEntries.size()));
-        if (historyEntries.isEmpty()) {
-            recentSearchTitle.setText("No searches yet");
-            recentSearchDescription.setText("Your latest search will appear here.");
+        recentSearchList.getChildren().clear();
+        if (historyLoading) {
+            recentSearchList.getChildren().add(createRecentSearchMessage("Loading recent searches..."));
             return;
         }
-        SearchHistoryEntry latest = historyEntries.getFirst();
-        String modeLabel = latest.mode() == SearchEngineService.Mode.ALL_TERMS ? "All terms" : "Any term";
-        recentSearchTitle.setText(latest.query());
-        recentSearchDescription.setText("Latest " + modeLabel + " search · "
-                + HISTORY_TIME_FORMAT.format(latest.searchedAt()));
+        if (!historyStatusMessage.isBlank()) {
+            recentSearchList.getChildren().add(createRecentSearchMessage(historyStatusMessage));
+        }
+        if (historyEntries.isEmpty()) {
+            if (historyStatusMessage.isBlank()) {
+                recentSearchList.getChildren().add(createRecentSearchEmptyState());
+            }
+            return;
+        }
+        for (SearchHistoryEntry entry : historyEntries.stream().limit(MAX_RECENT_SEARCHES).toList()) {
+            recentSearchList.getChildren().add(createSearchEntryButton(entry, "recent-search-entry"));
+        }
+    }
+
+    private VBox createRecentSearchEmptyState() {
+        Label title = new Label("No searches yet");
+        title.getStyleClass().add("empty-title");
+        Label copy = new Label("Your latest saved search will appear here.");
+        copy.getStyleClass().add("empty-copy");
+        copy.setWrapText(true);
+        VBox empty = new VBox(8, title, copy);
+        empty.getStyleClass().add("empty-state");
+        return empty;
+    }
+
+    private Label createRecentSearchMessage(String message) {
+        Label notice = new Label(message);
+        notice.getStyleClass().add("recent-search-notice");
+        notice.setWrapText(true);
+        return notice;
+    }
+
+    private void refreshSearchHistory() {
+        if (closed) {
+            return;
+        }
+        long requestGeneration = ++historyLoadGeneration;
+        historyLoading = true;
+        historyStatusMessage = "";
+        updateRecentSearchCard();
+
+        Task<List<SearchHistoryEntry>> task = new Task<>() {
+            @Override
+            protected List<SearchHistoryEntry> call() throws IOException {
+                return historyStore.load();
+            }
+        };
+        activeHistoryLoadTask = task;
+        task.setOnSucceeded(event -> {
+            if (closed || requestGeneration != historyLoadGeneration || activeHistoryLoadTask != task) {
+                return;
+            }
+            activeHistoryLoadTask = null;
+            historyEntries = task.getValue();
+            historyLoading = false;
+            historyStatusMessage = "";
+            updateRecentSearchCard();
+            if (selectedNavigation == historyNavigation) {
+                renderHistoryPage();
+            }
+        });
+        task.setOnFailed(event -> {
+            if (closed || requestGeneration != historyLoadGeneration || activeHistoryLoadTask != task) {
+                return;
+            }
+            activeHistoryLoadTask = null;
+            historyLoading = false;
+            historyStatusMessage = "Search history could not be loaded from local storage.";
+            updateRecentSearchCard();
+            if (selectedNavigation == historyNavigation) {
+                renderHistoryPage();
+            }
+        });
+        searchExecutor.execute(task);
     }
 
     private void setBusy(boolean busy) {

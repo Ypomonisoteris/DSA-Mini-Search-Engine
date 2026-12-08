@@ -1,4 +1,4 @@
-/* SEEK7 v1.5.0 dark professional interface */
+/* SEEK7 v1.5.1 dark professional interface */
 .app-shell {
     -fx-font-family: "Inter";
     -fx-background-color: #0B1020;
@@ -560,6 +560,45 @@
     -fx-line-spacing: 4px;
 }
 
+.recent-search-entry {
+    -fx-background-color: #111A2B;
+    -fx-background-radius: 8;
+    -fx-border-color: #253249;
+    -fx-border-radius: 8;
+    -fx-padding: 10 12 10 12;
+    -fx-alignment: CENTER_LEFT;
+    -fx-cursor: hand;
+}
+
+.recent-search-entry:hover, .recent-search-entry:armed {
+    -fx-background-color: #19263A;
+    -fx-border-color: #3B82F6;
+}
+
+.recent-search-entry:focused {
+    -fx-background-color: #17243A;
+    -fx-border-color: #60A5FA;
+}
+
+.recent-search-entry .history-query {
+    -fx-font-size: 11px;
+}
+
+.recent-search-entry .history-details {
+    -fx-font-size: 9px;
+}
+
+.recent-search-notice {
+    -fx-min-height: 48;
+    -fx-padding: 14 16 14 16;
+    -fx-background-color: #111A2B;
+    -fx-background-radius: 8;
+    -fx-border-color: #253249;
+    -fx-border-radius: 8;
+    -fx-text-fill: #9FB0C8;
+    -fx-font-size: 11px;
+}
+
 .document-stat {
     -fx-padding: 8 0 0 0;
 }
@@ -887,6 +926,11 @@
 
 .history-entry-card:focused, .related-document-button:focused {
     -fx-border-color: #60A5FA;
+}
+
+.history-entry-card:armed {
+    -fx-background-color: #19263A;
+    -fx-border-color: #3B82F6;
 }
 
 .history-query, .related-document-title {

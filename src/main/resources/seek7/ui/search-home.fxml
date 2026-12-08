@@ -53,7 +53,7 @@
                     </StackPane>
                     <VBox spacing="4.0">
                         <Label text="Personal workspace" styleClass="profile-title"/>
-                        <Label text="Version 1.5.0" styleClass="profile-caption"/>
+                        <Label text="Version 1.5.1" styleClass="profile-caption"/>
                     </VBox>
                 </HBox>
             </VBox>
@@ -136,11 +136,7 @@
                                             <Region HBox.hgrow="ALWAYS"/>
                                             <Label fx:id="recentSearchCount" text="0" styleClass="count-pill"/>
                                         </HBox>
-                                        <VBox alignment="CENTER_LEFT" spacing="8.0" styleClass="empty-state">
-                                            <Label fx:id="recentSearchTitle" text="No searches yet" styleClass="empty-title" wrapText="true"/>
-                                            <Label fx:id="recentSearchDescription" text="Your latest saved search will appear here."
-                                                   styleClass="empty-copy" wrapText="true"/>
-                                        </VBox>
+                                        <VBox fx:id="recentSearchList" spacing="8.0" styleClass="recent-search-list"/>
                                     </VBox>
 
                                     <VBox spacing="16.0" prefWidth="288.0" minWidth="240.0" styleClass="overview-card library-card">
